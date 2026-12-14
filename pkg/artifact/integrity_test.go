@@ -269,9 +269,15 @@ func TestStoreBaselineAnalysis(t *testing.T) {
 }
 
 func TestRetentionOfPriorSimulator(t *testing.T) {
+	for _, version := range []string{"recovery-v2", "recovery-v3"} {
+		t.Run(version, func(t *testing.T) { testRetentionOfVersion(t, version) })
+	}
+}
+
+func testRetentionOfVersion(t *testing.T, version string) {
 	store := Store{Root: t.TempDir()}
 	a := buildAnalysis(t, "sha256:"+strings.Repeat("1", 64))
-	a.SimulatorVersion = "recovery-v2"
+	a.SimulatorVersion = version
 	a.Input.SimulatorVersion = a.SimulatorVersion
 	dir := filepath.Join(store.Root, "legacy")
 	if err := os.Mkdir(dir, 0700); err != nil {

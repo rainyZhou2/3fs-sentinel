@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-const SimulatorVersion = "recovery-v3"
+const SimulatorVersion = "maintenance-v4"
 
 func (input SimulationInput) Validate() error {
 	if err := input.Policy.Validate(); err != nil {

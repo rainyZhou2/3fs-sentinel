@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/3fsrf/3fs-reliability-fabric/internal/analyzer"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/analyzer/blastradius"
@@ -65,7 +66,7 @@ func (Simulator) Simulate(ctx context.Context, snapshot *model.ClusterSnapshot, 
 			return model.AnalysisBundle{}, err
 		}
 		blast = &result
-		bundle.Limitations = append(bundle.Limitations, "redirection uses proportional and uniform scenarios")
+		bundle.Limitations = append(bundle.Limitations, "redirection models: "+strings.Join(input.Policy.RedistributionModels, ", "))
 	}
 	bundle.Candidate, err = (analyzer.Runner{}).Run(ctx, candidateGraph, input.Policy, blast)
 	if err != nil {
@@ -84,6 +85,9 @@ func (Simulator) Simulate(ctx context.Context, snapshot *model.ClusterSnapshot, 
 		bundle.Limitations = append(bundle.Limitations, "placement transfers measured position traffic without estimating migration bytes")
 	}
 	assess(&bundle, candidateGraph, baseGraph)
+	if err := maintenance(ctx, &bundle, baseGraph); err != nil {
+		return model.AnalysisBundle{}, err
+	}
 	sort.Strings(bundle.Limitations)
 	bundle.Limitations = unique(bundle.Limitations)
 	return bundle, nil

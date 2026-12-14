@@ -2,6 +2,7 @@ package optimizer
 
 import (
 	"math"
+	"slices"
 
 	"github.com/3fsrf/3fs-reliability-fabric/internal/graph"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/model"
@@ -28,6 +29,8 @@ func score(g *graph.Graph, p model.Policy, result model.AnalysisResult, changes 
 
 	pairs := map[pair]int{}
 	redirects := map[pair][2]float64{}
+	useUniform := slices.Contains(p.RedistributionModels, "uniform")
+	useProportional := slices.Contains(p.RedistributionModels, "proportional")
 	var window model.TargetMetrics
 	for _, id := range g.Snapshot().SortedChainIDs() {
 		old, _ := g.Chain(id)
@@ -80,8 +83,12 @@ func score(g *graph.Graph, p model.Policy, result model.AnalysisResult, changes 
 				if total > reads[i] {
 					proportional = reads[i] * (reads[j] / (total - reads[i]))
 				}
-				existing[0] += uniform
-				existing[1] += proportional
+				if useUniform {
+					existing[0] += uniform
+				}
+				if useProportional {
+					existing[1] += proportional
+				}
 				if math.IsInf(existing[0], 0) || math.IsInf(existing[1], 0) {
 					value.LoadKnown = false
 					return value

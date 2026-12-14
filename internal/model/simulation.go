@@ -57,24 +57,38 @@ type AnalysisResult struct {
 	AtRiskChains int                `json:"atRiskChains"`
 }
 
+type MaintenanceStage struct {
+	Name    string   `json:"name"`
+	Status  string   `json:"status"`
+	Reasons []string `json:"reasons,omitempty"`
+}
+
+type MaintenanceAssessment struct {
+	Nodes        []string           `json:"nodes"`
+	RoleRisks    int                `json:"roleRisks"`
+	SharedChains int                `json:"sharedChains"`
+	Stages       []MaintenanceStage `json:"stages"`
+}
+
 type AnalysisBundle struct {
-	ClusterID          string             `json:"clusterId"`
-	ObservedAt         time.Time          `json:"observedAt"`
-	SnapshotCreatedAt  time.Time          `json:"snapshotCreatedAt"`
-	Checks             []FeasibilityCheck `json:"checks,omitempty"`
-	APIVersion         string             `json:"apiVersion"`
-	SnapshotHash       string             `json:"snapshotHash"`
-	ChainConfigVersion string             `json:"chainConfigVersion"`
-	PolicyHash         string             `json:"policyHash"`
-	SimulatorVersion   string             `json:"simulatorVersion"`
-	Seed               int64              `json:"seed"`
-	Input              SimulationInput    `json:"input"`
-	Baseline           AnalysisResult     `json:"baseline"`
-	Candidate          AnalysisResult     `json:"candidate"`
-	EvidenceLevel      []EvidenceLevel    `json:"evidenceLevel"`
-	ChunkLevelVerified bool               `json:"chunkLevelVerified"`
-	FeasibleByModel    bool               `json:"feasibleByModel"`
-	Limitations        []string           `json:"limitations"`
+	Maintenance        *MaintenanceAssessment `json:"maintenance,omitempty"`
+	ClusterID          string                 `json:"clusterId"`
+	ObservedAt         time.Time              `json:"observedAt"`
+	SnapshotCreatedAt  time.Time              `json:"snapshotCreatedAt"`
+	Checks             []FeasibilityCheck     `json:"checks,omitempty"`
+	APIVersion         string                 `json:"apiVersion"`
+	SnapshotHash       string                 `json:"snapshotHash"`
+	ChainConfigVersion string                 `json:"chainConfigVersion"`
+	PolicyHash         string                 `json:"policyHash"`
+	SimulatorVersion   string                 `json:"simulatorVersion"`
+	Seed               int64                  `json:"seed"`
+	Input              SimulationInput        `json:"input"`
+	Baseline           AnalysisResult         `json:"baseline"`
+	Candidate          AnalysisResult         `json:"candidate"`
+	EvidenceLevel      []EvidenceLevel        `json:"evidenceLevel"`
+	ChunkLevelVerified bool                   `json:"chunkLevelVerified"`
+	FeasibleByModel    bool                   `json:"feasibleByModel"`
+	Limitations        []string               `json:"limitations"`
 }
 
 type Approval struct {

@@ -47,6 +47,6 @@ go test -tags=integration -run '^TestOnlinePlanExport$' ./internal/cli
 
 ## Upgrade and rollback
 
-Pause approvals and back up CRs, CRDs and artifacts. Apply the updated maintenance plan CRD before the new controller and CLI. Resume only when every replica enforces `spec.approval.reviewedAnalysisHash`. Existing immutable approvals retain their history. Unsigned or pending legacy approvals cannot become newly approved. Create and review new plans for changed simulator versions. Retention can retire expired, unpinned `recovery-v2` analysis artifacts. Retain matching binaries and backups for historical replay.
+Pause approvals and back up CRs, CRDs and artifacts. Apply the updated storage cluster and maintenance plan CRDs before the new controller and CLI. Resume only when every replica enforces `spec.approval.reviewedAnalysisHash`. Existing immutable approvals retain their history. Unsigned or pending legacy approvals cannot become newly approved. Create and review new plans for changed simulator versions. Retention can retire expired, unpinned `recovery-v2` and `recovery-v3` analysis artifacts. Retain matching binaries and backups for historical replay.
 
 For rollback, pause approvals again, stop new writers, and restore compatible controller, CLI, CRs and artifact backups together. Preserve the extended CRD until objects with the additional field have been archived and migrated. An older schema can prune the field and invalidate proofs. No SQL migration or extra cluster role is required.

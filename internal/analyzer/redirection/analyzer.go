@@ -35,7 +35,7 @@ func (Analyzer) Project(ctx context.Context, g *graph.Graph, p model.Policy, bla
 	names := []string{"baseline"}
 	if blast != nil {
 		result.Blast = *blast
-		names = []string{"proportional", "uniform"}
+		names = p.RedistributionModels
 	}
 	var estimates []model.RecoveryResult
 	for _, name := range names {

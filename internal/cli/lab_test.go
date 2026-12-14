@@ -73,16 +73,18 @@ func TestLabRecovery(t *testing.T) {
 	run(2, m.Hash, "t", -2)
 }
 
-func TestRecoveryV2CannotAuthorizeRevisedModel(t *testing.T) {
+func TestPriorModelsCannotAuthorizeRevisedModel(t *testing.T) {
 	s := healthySnapshot(t, time.Now())
 	p := model.DefaultPolicy(s.ClusterID)
 	hash, err := model.CanonicalHash(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	in := model.SimulationInput{SimulatorVersion: "recovery-v2", Policy: p, PolicyHash: hash, SnapshotHash: "sha256:" + strings.Repeat("1", 64)}
-	if in.Validate() == nil {
-		t.Error("stale recovery model accepted")
+	for _, version := range []string{"recovery-v2", "recovery-v3"} {
+		in := model.SimulationInput{SimulatorVersion: version, Policy: p, PolicyHash: hash, SnapshotHash: "sha256:" + strings.Repeat("1", 64)}
+		if in.Validate() == nil {
+			t.Errorf("stale recovery model %s accepted", version)
+		}
 	}
 }
 

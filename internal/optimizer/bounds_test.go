@@ -49,6 +49,13 @@ func TestScoreBoundNeverDiscardsAnImprovement(t *testing.T) {
 	}
 	var index scoreIndex
 	base := score(g, p, analysis, nil, &index)
+	uniform := p
+	uniform.RedistributionModels = []string{"uniform"}
+	var limited scoreIndex
+	single := score(g, uniform, analysis, nil, &limited)
+	if !single.LoadKnown || single.PeakRedirectedReadBPS >= base.PeakRedirectedReadBPS || len(limited.redirects) == 0 || limited.redirects[0].value != single.PeakRedirectedReadBPS {
+		t.Fatalf("optimizer used unselected redistribution model: %+v vs %+v", single, base)
+	}
 	if !base.LoadKnown {
 		t.Fatal(base)
 	}

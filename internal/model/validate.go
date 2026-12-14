@@ -76,6 +76,9 @@ func (p Policy) Validate() error {
 	if err := validateUnique("allowed action", p.Guardrails.AllowedActions, func(s string) string { return s }); err != nil {
 		return err
 	}
+	if len(p.RedistributionModels) == 0 {
+		return fmt.Errorf("at least one redistribution model is required")
+	}
 	if err := validateUnique("redistribution model", p.RedistributionModels, func(s string) string { return s }); err != nil {
 		return err
 	}

@@ -147,6 +147,9 @@ func (o reviewOptions) consume(ctx context.Context, cmd *cobra.Command, verb str
 		report["atRiskChainsDelta"] = a.Candidate.AtRiskChains - a.Baseline.AtRiskChains
 		report["findingsDelta"] = len(a.Candidate.Findings) - len(a.Baseline.Findings)
 	case "explain":
+		if a.Maintenance != nil {
+			report["maintenance"] = a.Maintenance
+		}
 		report["checks"] = a.Checks
 		report["guardrails"] = a.Input.Policy.Guardrails
 		report["actions"] = a.Input.Actions
