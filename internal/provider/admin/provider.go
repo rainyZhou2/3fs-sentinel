@@ -8,11 +8,14 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	gatewayv1 "github.com/3fsrf/3fs-reliability-fabric/api/gateway/v1"
 	gatewayclient "github.com/3fsrf/3fs-reliability-fabric/internal/gateway/client"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/model"
+	"github.com/3fsrf/3fs-reliability-fabric/internal/parser"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/parser/chains"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/parser/chaintables"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/parser/nodes"
@@ -20,6 +23,8 @@ import (
 )
 
 type Endpoint struct{ Address, CAFile, CertFile, KeyFile, ServerName string }
+
+// Stream may be called concurrently for distinct table selectors.
 type Client interface {
 	Capabilities(context.Context, string) (*gatewayv1.CapabilitiesResponse, error)
 	Stream(context.Context, string, *gatewayv1.QueryRequest) (io.ReadCloser, error)
@@ -40,11 +45,16 @@ func (p Provider) Capabilities(ctx context.Context) (model.CapabilitySet, error)
 }
 
 func (p Provider) Collect(ctx context.Context, input model.CollectInput) (model.Fragment, error) {
+	ctx, cancel := context.WithTimeout(ctx, p.captureTimeout())
+	defer cancel()
 	first, err := p.collectOnce(ctx, input, true)
 	if err != nil {
 		return model.Fragment{}, err
 	}
 	second, err := p.collectOnce(ctx, input, true)
+	if ctx.Err() != nil {
+		return model.Fragment{}, ctx.Err()
+	}
 	if err != nil {
 		first.Complete = false
 		first.Missing = append(first.Missing, model.MissingData{Source: "admin", Resource: input.ClusterID, Field: "configChangedDuringCapture", Reason: "could not verify second capture"})
@@ -57,6 +67,13 @@ func (p Provider) Collect(ctx context.Context, input model.CollectInput) (model.
 	return first, nil
 }
 
+func (p Provider) captureTimeout() time.Duration {
+	if p.Timeout <= 0 {
+		return 5 * time.Minute
+	}
+	return p.Timeout
+}
+
 func (p Provider) collectOnce(ctx context.Context, input model.CollectInput, full bool) (model.Fragment, error) {
 	if len(p.Endpoints) == 0 || len(p.Endpoints) > 8 || input.ClusterID == "" || p.ClusterID != "" && input.ClusterID != p.ClusterID {
 		return model.Fragment{}, fmt.Errorf("invalid gateway count or cluster selector")
@@ -66,10 +83,7 @@ func (p Provider) collectOnce(ctx context.Context, input model.CollectInput, ful
 			return gatewayclient.Dial(ctx, endpoint.Address, endpoint.CAFile, endpoint.CertFile, endpoint.KeyFile, endpoint.ServerName)
 		}
 	}
-	if p.Timeout <= 0 {
-		p.Timeout = 5 * time.Minute
-	}
-	ctx, cancel := context.WithTimeout(ctx, p.Timeout)
+	ctx, cancel := context.WithTimeout(ctx, p.captureTimeout())
 	defer cancel()
 	deadline, _ := ctx.Deadline()
 	var lastErr error
@@ -77,7 +91,13 @@ func (p Provider) collectOnce(ctx context.Context, input model.CollectInput, ful
 		if err := ctx.Err(); err != nil {
 			return model.Fragment{}, err
 		}
-		attempt, finish := context.WithTimeout(ctx, time.Until(deadline)/time.Duration(len(p.Endpoints)-i))
+		// Leave time for failover without making a healthy round impossible
+		// solely because additional standby endpoints were configured.
+		budget := time.Until(deadline)
+		if i+1 < len(p.Endpoints) {
+			budget /= 2
+		}
+		attempt, finish := context.WithTimeout(ctx, budget)
 		client, err := p.Dial(attempt, endpoint)
 		if err == nil {
 			var fragment model.Fragment
@@ -173,7 +193,13 @@ func (p Provider) tablesAndChains(ctx context.Context, client Client, cluster st
 		return err
 	}
 	var counts [][]int
+	seen := make(map[[2]string]bool)
 	if err := (chaintables.Parser{ObservedAt: observed}).Parse(ctx, reader, func(table model.ChainTable, replicas []int) error {
+		key := [2]string{table.ID, table.Version}
+		if seen[key] {
+			return fmt.Errorf("duplicate chain table selector")
+		}
+		seen[key] = true
 		counts = append(counts, replicas)
 		fragment.ChainTables = append(fragment.ChainTables, table)
 		return nil
@@ -204,6 +230,9 @@ func (p Provider) tablesAndChains(ctx context.Context, client Client, cluster st
 		if err := validateRow(row); err != nil {
 			return err
 		}
+		if _, duplicate := known[row.Chain.ID]; duplicate || row.TableID != "" {
+			return fmt.Errorf("invalid global chain inventory")
+		}
 		known[row.Chain.ID] = row.Chain
 		fragment.Chains = append(fragment.Chains, row.Chain)
 		return nil
@@ -212,13 +241,14 @@ func (p Provider) tablesAndChains(ctx context.Context, client Client, cluster st
 		return err
 	}
 	reader.Close()
-	for i := range fragment.ChainTables {
+	return queryTables(ctx, len(fragment.ChainTables), func(ctx context.Context, i int) error {
 		table := &fragment.ChainTables[i]
 		reader, err := client.Stream(ctx, "list-chains", &gatewayv1.QueryRequest{ClusterId: cluster, FormatVersion: serverFormat, Table: &gatewayv1.ChainTableSelector{TableId: table.ID, Version: table.Version}})
 		if err != nil {
 			return err
 		}
 		distinct := map[int]bool{}
+		members := make(map[string]bool)
 		err = (chains.Parser{ObservedAt: observed}).Parse(ctx, reader, func(row chains.Row) error {
 			if row.TableID != table.ID || row.TableVersion != table.Version {
 				return fmt.Errorf("chain table response identity mismatch")
@@ -226,6 +256,10 @@ func (p Provider) tablesAndChains(ctx context.Context, client Client, cluster st
 			if err := validateRow(row); err != nil {
 				return err
 			}
+			if members[row.Chain.ID] || len(table.ChainIDs) >= table.ExpectedChains {
+				return fmt.Errorf("duplicate or excess chain table member")
+			}
+			members[row.Chain.ID] = true
 			master, ok := known[row.Chain.ID]
 			distinct[len(row.Chain.OrderedTargetIDs)] = true
 			if !ok || !slices.Equal(master.PreferredTargetIDs, row.Chain.PreferredTargetIDs) || master.Version != row.Chain.Version || !slices.Equal(master.OrderedTargetIDs, row.Chain.OrderedTargetIDs) {
@@ -234,7 +268,7 @@ func (p Provider) tablesAndChains(ctx context.Context, client Client, cluster st
 			table.ChainIDs = append(table.ChainIDs, row.Chain.ID)
 			return nil
 		})
-		reader.Close()
+		err = errors.Join(err, reader.Close())
 		if err != nil {
 			return err
 		}
@@ -246,8 +280,33 @@ func (p Provider) tablesAndChains(ctx context.Context, client Client, cluster st
 		if len(counts[i]) != len(distinct) || len(table.ChainIDs) != table.ExpectedChains {
 			return fmt.Errorf("chain table membership count mismatch")
 		}
+		return nil
+	})
+}
+
+// The inventories are immutable here. Only the owner of an index writes its
+// member list, preserving both table order and each table's routing order.
+func queryTables(ctx context.Context, count int, query func(context.Context, int) error) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var wg sync.WaitGroup
+	var next atomic.Int64
+	for range min(count, 2) {
+		wg.Go(func() {
+			for ctx.Err() == nil {
+				index := int(next.Add(1) - 1)
+				if index >= count {
+					return
+				}
+				if err := query(ctx, index); err != nil {
+					cancel(fmt.Errorf("chain table at index %d: %w", index, err))
+					return
+				}
+			}
+		})
 	}
-	return nil
+	wg.Wait()
+	return context.Cause(ctx)
 }
 
 func fingerprint(fragment model.Fragment) string {
@@ -282,4 +341,4 @@ func quality(observed time.Time) model.DataQuality {
 	return model.DataQuality{Source: "admin", ObservedAt: observed, Complete: true, Confidence: "TopologyDerived", MappingVersion: model.StateMappingV1}
 }
 
-const serverFormat = "3fs-main-e23f2af-table-v1"
+const serverFormat = parser.FormatVersion

@@ -8,6 +8,8 @@ import (
 	"unicode"
 )
 
+const FormatVersion = "3fs-main-e23f2af-table-v1"
+
 type column struct {
 	name  string
 	start int

@@ -9,8 +9,9 @@ StartLimitBurst=5
 Type=exec
 User=3fsrf
 Group=3fsrf
+Environment=GLOBAL_RPC_RATE=6 CLIENT_RPC_RATE=6 RPC_BURST=4 MAX_CONCURRENT=2
 EnvironmentFile=/etc/3fsrf/gateway.env
-ExecStart=/usr/local/bin/3fsrf-admin-gateway --cluster-id=${CLUSTER_ID} --listen=${LISTEN} --release=${RELEASE} --allowed-clients=${ALLOWED_CLIENTS} --admin-cli=${ADMIN_CLI} --admin-cli-config=/etc/3fsrf/admin.toml --tls-cert=/etc/3fsrf/tls.crt --tls-key=/etc/3fsrf/tls.key --client-ca=/etc/3fsrf/client-ca.crt --denied-serials-file=/etc/3fsrf/denied-serials
+ExecStart=/usr/local/bin/3fsrf-admin-gateway --cluster-id=${CLUSTER_ID} --listen=${LISTEN} --release=${RELEASE} --allowed-clients=${ALLOWED_CLIENTS} --admin-cli=${ADMIN_CLI} --admin-cli-config=/etc/3fsrf/admin.toml --tls-cert=/etc/3fsrf/tls.crt --tls-key=/etc/3fsrf/tls.key --client-ca=/etc/3fsrf/client-ca.crt --denied-serials-file=/etc/3fsrf/denied-serials --global-rpc-rate=${GLOBAL_RPC_RATE} --client-rpc-rate=${CLIENT_RPC_RATE} --rpc-burst=${RPC_BURST} --max-concurrent=${MAX_CONCURRENT}
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=5s

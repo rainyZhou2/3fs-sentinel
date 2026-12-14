@@ -90,7 +90,7 @@ func (r *StorageClusterReconciler) Reconcile(ctx context.Context, request ctrl.R
 		start := time.Now()
 		defer func() { r.Metrics.Capture.WithLabelValues(cluster.Spec.ClusterID).Observe(time.Since(start).Seconds()) }()
 	}
-	collectCtx, cancel := context.WithTimeout(ctx, min(interval, 5*time.Minute))
+	collectCtx, cancel := context.WithTimeout(ctx, min(interval, cluster.Spec.Observation.MaxSnapshotAge.Duration, 5*time.Minute))
 	defer cancel()
 	providers, cleanup, err := r.ProviderFactory.Providers(collectCtx, &cluster)
 	if err != nil {

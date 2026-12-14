@@ -19,14 +19,16 @@ import (
 )
 
 type captureFactory struct {
-	calls   int
-	now     time.Time
-	offline bool
-	excess  bool
+	calls    int
+	now      time.Time
+	offline  bool
+	excess   bool
+	deadline time.Time
 }
 
-func (f *captureFactory) Providers(context.Context, *v1alpha1.StorageCluster) ([]provider.Provider, func(), error) {
+func (f *captureFactory) Providers(ctx context.Context, _ *v1alpha1.StorageCluster) ([]provider.Provider, func(), error) {
 	f.calls++
+	f.deadline, _ = ctx.Deadline()
 	if f.offline {
 		return nil, nil, errors.New("secret failure")
 	}
@@ -54,7 +56,7 @@ func TestClusterRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	ref := core.SecretReference{Name: "cert"}
-	cl := &v1alpha1.StorageCluster{ObjectMeta: metav1.ObjectMeta{Name: "cl", Namespace: "ns", Generation: 1}, Spec: v1alpha1.StorageClusterSpec{ClusterID: "lab", Gateways: []v1alpha1.GatewayEndpoint{{Name: "mgmt", Endpoint: "localhost:9443", CASecretRef: ref, ClientCertificateSecretRef: ref}}, Observation: v1alpha1.ObservationSpec{Interval: metav1.Duration{Duration: time.Minute}, MaxSnapshotAge: metav1.Duration{Duration: time.Minute}}}}
+	cl := &v1alpha1.StorageCluster{ObjectMeta: metav1.ObjectMeta{Name: "cl", Namespace: "ns", Generation: 1}, Spec: v1alpha1.StorageClusterSpec{ClusterID: "lab", Gateways: []v1alpha1.GatewayEndpoint{{Name: "mgmt", Endpoint: "localhost:9443", CASecretRef: ref, ClientCertificateSecretRef: ref}}, Observation: v1alpha1.ObservationSpec{Interval: metav1.Duration{Duration: time.Minute}, MaxSnapshotAge: metav1.Duration{Duration: 30 * time.Second}}}}
 	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cl).WithStatusSubresource(cl).Build()
 	f := &captureFactory{now: time.Now().UTC().Truncate(time.Second)}
 	r := &StorageClusterReconciler{Client: c, Store: artifact.Store{Root: t.TempDir()}, ProviderFactory: f, Now: func() time.Time { return f.now }}
@@ -68,6 +70,9 @@ func TestClusterRecovery(t *testing.T) {
 		}
 	}
 	reconcile()
+	if f.deadline.IsZero() || time.Until(f.deadline) > 30*time.Second {
+		t.Fatal("collection deadline exceeds maximum snapshot age")
+	}
 	reconcile()
 	hash := cl.Status.LatestSnapshotHash
 	if hash == "" || cl.Status.ChainVersionsHash == "" || f.calls != 1 {
