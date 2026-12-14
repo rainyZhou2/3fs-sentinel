@@ -35,7 +35,7 @@ func (s *Server) registerConsole(mux *http.ServeMux) {
 	}
 	for route, filters := range map[string][]string{
 		"overview": nil, "nodes": nil, "targets": {"state", "node", "id"}, "chains": {"target", "table", "id"}, "tables": nil,
-		"risks": {"severity", "chain", "reason"}, "recoveries": nil, "simulate": {"action", "id", "secondary"},
+		"risks": {"severity", "chain", "reason"}, "recoveries": nil, "trends": {"before", "node", "workload", "affectedOnly"}, "simulate": {"action", "id", "secondary"},
 	} {
 		mux.Handle("GET /api/v1/"+route, s.authorize(route, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			s.query(w, r, route, filters)
@@ -94,6 +94,12 @@ func parseSelection(raw, route string, filters []string) (selection, bool) {
 	}
 	if q.Has("state") && !model.ServingState(q.Get("state")).Valid() || q.Has("severity") && !slices.Contains([]string{"critical", "warning"}, q.Get("severity")) {
 		return q, false
+	}
+	if route == "trends" {
+		if q.Has("q") || q.Has("before") && (!artifact.ValidHash(q.Get("before")) || q.Get("before") == q.Get("hash")) || q.Has("affectedOnly") && q.Get("affectedOnly") != "true" {
+			return q, false
+		}
+		return q, q.historyOptions().Validate() == nil
 	}
 	if route == "simulate" {
 		if q.Get("action") == string(model.EvaluateMaintenanceBatch) {
@@ -237,16 +243,21 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request, route string, fil
 		fail(409, "baseline_unavailable")
 		return
 	}
-	data, err := v.result(ctx, route)
+	var data any
+	if route == "trends" {
+		data, err = s.trends(ctx, v, latest)
+	} else {
+		data, err = v.result(ctx, route)
+	}
 	if err != nil || ctx.Err() != nil {
 		fail(422, "analysis_unavailable")
 		return
 	}
 	snap := v.snapshot
-	if route == "simulate" {
+	if route == "simulate" || route == "trends" {
 		latest, err = s.config.LatestSnapshot(ctx, snap.ClusterID)
 		hash, hashErr := model.CanonicalHash(policyFor(latest, snap.ClusterID))
-		if err != nil || hashErr != nil || hash != v.policyHash || latest.ObservationPolicyHash != "" && latest.ObservationPolicyHash != hash || !v.canSimulate(latest) {
+		if err != nil || hashErr != nil || hash != v.policyHash || latest.ObservationPolicyHash != "" && latest.ObservationPolicyHash != hash || route == "simulate" && !v.canSimulate(latest) {
 			fail(409, "baseline_changed")
 			return
 		}

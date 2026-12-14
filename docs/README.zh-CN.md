@@ -131,11 +131,11 @@ bin/3fsrctl plan schedule --input "$SNAPSHOT" --policy "$POLICY" --node "$NODE_I
 bin/3fsrctl plan verify-rejoin --input "$SNAPSHOT" --after "$AFTER" --policy "$POLICY" --node "$NODE_ID"
 ```
 
-[分批评估](../test/maintenance/README.md)会检查已有故障、共享链、链头链尾和下线后的负载。可加 `--secondary-node` 推演额外故障。每批都要重新观测并复核，实际同时维护多个节点时重复传入 `--node`。[演练校准](../test/lab/README.md)使用 `lab prepare` 保存事件前预测，再用 `lab calibrate` 对照实测结果。
+[分批评估](../test/maintenance/README.md)会检查已有故障、共享链、链头链尾和下线后的负载。可加 `--secondary-node` 推演额外故障。每批都要重新观测并复核，用[批次审批与恢复复核](../test/maintenance/batches.md)绑定批准节点集合和额外故障。使用[历史趋势和作业影响](../test/history/README.md)按同一策略重算多份观测。[演练校准](../test/lab/README.md)使用 `lab prepare` 保存事件前预测，再用 `lab calibrate` 对照实测结果。
 
 ## Web 控制台
 
-访问 Controller HTTPS 地址的 `/console/`，可从节点、Target、复制链逐层排查风险，查看恢复任务、模拟维护并查询已有计划。[控制台与八个 v1 查询接口](../test/console/README.md)默认关闭。**开启 `api.enableExport` 后，持有令牌的用户也能下载命名空间内的快照和分析包。** 页面不执行 3FS 变更。
+访问 Controller HTTPS 地址的 `/console/`，可从节点、Target、复制链逐层排查风险，查看恢复任务、模拟维护并查询已有计划。[控制台与 v1 查询](../test/console/README.md)默认关闭。可用 `api.enableConsole` 单独开放，按集群发放摘要或详情令牌。**开启 `api.enableExport` 后，操作员令牌可下载命名空间内的快照和分析包。** 页面不执行 3FS 变更。
 
 ![使用合成数据的控制台概览](../test/console/overview.png)
 
@@ -179,4 +179,4 @@ bin/3fsrctl plan verify-rejoin --input "$SNAPSHOT" --after "$AFTER" --policy "$P
 
 ### 本机与现场验收
 
-[本机验收](../test/lab/README.md)覆盖临时 Kubernetes 控制面、[真实 ClickHouse SQL](../test/clickhouse/README.md)、回环副本故障与规模回放。[make candidate](../test/packaging/README.md)生成未签名的双架构镜像、二进制和扫描结果。[采集器](../deploy/collector/README.md)支持 mTLS 实测计数、带宽预算和独立只读探针。现场使用 `lab verify` 核查证据，`lab permissions` 核查有效授权，v2 演练记录事前门槛、独立完成时间和最终恢复状态。[跨节点共享卷、切主与长稳监测](../test/ha/README.md)须单独在获批环境执行。
+[本机验收](../test/lab/README.md)覆盖临时 Kubernetes 控制面、[真实 ClickHouse SQL](../test/clickhouse/README.md)、回环副本故障与规模回放。[make candidate](../test/packaging/README.md)生成未签名的双架构镜像、二进制和扫描结果。[采集器](../deploy/collector/README.md)支持 mTLS 实测计数、带宽预算和独立只读探针。现场使用 `lab verify` 核查证据，[独立审计](../test/lab/permissions.md)核查有效授权。v3 演练增加独立签名回执与点预测容差，历史回测不能用于验收。可选 FDB 客户端需[单独组装并预检](../deploy/fdb/README.md)。[跨节点共享卷、切主与长稳监测](../test/ha/README.md)须单独在获批环境执行。

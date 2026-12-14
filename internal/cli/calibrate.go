@@ -179,6 +179,7 @@ func (run drillScoring) scoreDrill(ctx context.Context, d drillCase, policy stri
 		return t, "", "", err
 	}
 	t.BaselineHash = m.ContentHash
+	t.Topology, t.Config = s.Capabilities.TopologyFingerprint, s.ConfigVersion
 	analysis, am, _, err := replayAnalysis(ctx, s, m, d.Analysis)
 	if err != nil {
 		return t, "", "", err

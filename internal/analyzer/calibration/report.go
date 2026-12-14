@@ -9,6 +9,8 @@ import (
 )
 
 type Trial struct {
+	Topology          string           `json:"topologyFingerprint,omitempty"`
+	Config            string           `json:"configVersion,omitempty"`
 	BlockedReasons    []string         `json:"blockedReasons,omitempty"`
 	ReceiptStatus     string           `json:"receiptStatus"`
 	Blocked           bool             `json:"blockedByModel"`
@@ -145,26 +147,28 @@ type Group struct {
 }
 
 type Report struct {
-	BacktestOnly        bool     `json:"backtestOnly"`
-	PointToleranceNanos *int64   `json:"pointToleranceNanos,omitempty"`
-	PrecommitVerified   bool     `json:"precommitVerified"`
-	AcceptancePassed    bool     `json:"acceptancePassed"`
-	EvidenceVersion     string   `json:"evidenceVersion,omitempty"`
-	Release             string   `json:"release,omitempty"`
-	Cluster             string   `json:"clusterId"`
-	PolicyHash          string   `json:"policyHash"`
-	Version             string   `json:"simulatorVersion"`
-	MaxReadMAE          float64  `json:"maxReadMAEBps"`
-	MinHitRate          *float64 `json:"minRecoveryHitRate,omitempty"`
-	Trials              []Trial  `json:"trials"`
-	Groups              []Group  `json:"groups"`
-	Passed              bool     `json:"passed"`
+	Quality             []QualitySeries `json:"qualitySeries,omitempty"`
+	BacktestOnly        bool            `json:"backtestOnly"`
+	PointToleranceNanos *int64          `json:"pointToleranceNanos,omitempty"`
+	PrecommitVerified   bool            `json:"precommitVerified"`
+	AcceptancePassed    bool            `json:"acceptancePassed"`
+	EvidenceVersion     string          `json:"evidenceVersion,omitempty"`
+	Release             string          `json:"release,omitempty"`
+	Cluster             string          `json:"clusterId"`
+	PolicyHash          string          `json:"policyHash"`
+	Version             string          `json:"simulatorVersion"`
+	MaxReadMAE          float64         `json:"maxReadMAEBps"`
+	MinHitRate          *float64        `json:"minRecoveryHitRate,omitempty"`
+	Trials              []Trial         `json:"trials"`
+	Groups              []Group         `json:"groups"`
+	Passed              bool            `json:"passed"`
 }
 
 // Use the number of comparable target windows as the weight, never a mean
 // of drill means. An incomplete trial remains visible and fails the gate.
 func (r *Report) Summarize() {
 	r.Groups = nil
+	r.Quality = qualitySeries(r.Trials)
 	r.Passed = len(r.Trials) > 0 && !r.BacktestOnly
 	r.PrecommitVerified = len(r.Trials) > 0 && r.EvidenceVersion == "v3"
 	type key struct {

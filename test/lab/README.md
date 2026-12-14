@@ -193,3 +193,7 @@ bin/3fsrctl lab calibrate --manifest "$MANIFEST" --policy "$POLICY" \
 - 已发生事故可用 `lab calibrate --backtest --manifest "$MANIFEST" --policy "$POLICY"`。模型受阻和未受阻样本按 `blockedByModel` 分组，报告 `blockedReasons`、可评分次数 `scored`、不可评分次数 `incomplete` 和逐例 `comparison.limitations`。仍须核验故障集合、位置、窗口和幸存位置数据。正常完成回测也退出 10，`backtestOnly=true`，`passed=false`、`acceptancePassed=false`。常规模式拒绝受阻预测。
 
 **升级与回滚**　v1/v2 的 `passed` 和退出 0 只表达本地门槛结果，`receiptStatus=LegacyUnverified`、`acceptancePassed=false`。旧清单指定恢复门槛时单独用零容差回放点预测。消费报告时先核对版本和 `acceptancePassed`，不要只看退出码。回滚时保留原始材料、公钥与配套的模拟器和 CLI，在匹配版本上只读重放。旧版 CLI 不识别 v3，不能通过删字段把历史样本升级为正式验收。无需数据库、集群权限或部署变更。
+
+## 跨事件预测质量
+
+`lab calibrate` 的 `qualitySeries` 将同一份清单内的事件按故障类型、目标、负载、配置版本、拓扑指纹、模型阻断和事前回执核验状态分组，再按事件时间排序。每组单列可比较和不可比较的次数。未固定拓扑或缺少可比读窗口时，保留原因并中断差值计算。相邻可评分事件的 `maeChangeBps` 是同一模型读误差的后值减前值，`maeSpreadBps` 为本事件各模型平均绝对误差的极差，单位均为字节每秒。两者仅用于复盘，不能替代原始验收门槛或证明某个模型具有统计优势。

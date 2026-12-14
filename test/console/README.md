@@ -42,6 +42,7 @@ Controller 将页面、样式和脚本编入同一个二进制。使用浏览器
 | `tables` | 列表参数 | 链表 ID、版本、完整性和成员数 |
 | `risks` | `chain`、`reason`、`severity=critical` 或 `warning` | 逐项链风险、证据与限制 |
 | `recoveries` | 列表参数 | 源与目的 Target、网络路径、待同步字节数（十进制字符串或 null）、带宽和恢复时间估计，超预算时返回 `unavailable` |
+| `trends` | 可选较早的 `before` 快照哈希、`node`、`workload`、`affectedOnly=true`、`offset`、`limit` | 同一查询策略下的[趋势、设备差异和作业投影](../history/README.md)，仅允许同集群且严格递增的采集时间 |
 | `simulate` | 必填 `action` 和 `id`，可选 `limit` 和 `offset` | 基线和候选风险链数、影响范围、检查结果、维护阶段及 `impacts` 分页 |
 
 - 列表支持 `q`（区分大小写的 ID 子串）、`offset`（从 0 开始的非负整数）和 `limit`（默认 25，范围 1–100）。`id` 精确匹配，与 `q` 互斥。`state` 可取 Serving、Syncing、Offline、Unknown。筛选条件同时生效。禁止重复参数、空参数和未声明参数。

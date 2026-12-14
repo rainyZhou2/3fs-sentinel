@@ -4,7 +4,7 @@
 
 - 使用 Go 1.26.12 或兼容的更新工具链。[兼容矩阵与管理采集压测](../test/compatibility/README.md) 列出双轮查询的预算、限流、合成及脱敏样本的区别。新 Gateway 的每身份默认值为 6 RPC/s，升级前按管理端实测能力配置，二进制与 systemd 单元须成对切换。
 - [只读 Lab 配置](../test/lab/README.md) 包含 `3fsrctl doctor`、事件实测对照和恢复时间校准。建议前检查新鲜度、位置覆盖和检查结果。[共享 Target 和同步证据](../test/evidence/README.md) 规定了 tagChains、recoveryProgress 与 recoveryPaths 的口径。
-- [计划复核](../test/review/README.md) 包含 inspect、diff、explain、export 和审批绑定。启用导出将同时开放快照与计划分析，升级前复查所有 Token 持有者。暂停审批，备份后先更新 StorageCluster 与 StorageMaintenancePlan CRD，再更新所有 Controller 和 CLI。新审批必须填写 spec.approval.reviewedAnalysisHash。新模型 maintenance-v4 按配置选择模型并区分维护阶段。需重新采集、模拟和复核。保留 recovery-v2、recovery-v3 对应版本的程序和数据供历史复核。回退时先停写并归档新对象，保留扩展 Schema，避免裁剪哈希或丢失历史凭证。
+- [计划复核](../test/review/README.md) 包含 inspect、diff、explain、export 和审批绑定。启用导出将同时开放快照与计划分析，升级前复查所有 Token 持有者。暂停审批，备份后先更新 StorageCluster 与 StorageMaintenancePlan CRD，再更新所有 Controller 和 CLI。新审批必须填写 spec.approval.reviewedAnalysisHash。新模型 maintenance-v5 绑定[批次与压力场景](../test/maintenance/batches.md)。需重新采集、模拟和复核。保留 recovery-v2、recovery-v3、maintenance-v4 对应版本的程序和数据供历史复核。回退时先停写并归档新对象，保留扩展 Schema，避免裁剪哈希或丢失历史凭证。
 - 发布前分别执行[跨节点共享卷验收](../test/ha/README.md)、[规模与长稳检查](../test/scale/README.md)及[扫描、签名与验签](../test/packaging/README.md)。
 
 - [Linux 采集器](../deploy/collector/README.md) 与 [分片采集](../test/evidence/README.md) 分别负责设备与指标。启用前确认管理面允许额外的双轮读取。磁盘索引已纳入拓扑指纹，旧指纹不能跨版本比较。
@@ -40,7 +40,7 @@
 
 速率单位为 B/s。ClickHouse 窗口终点按 UTC 向下对齐到 min(1 分钟, maxGap)，起点为终点减 window。补充容量或背景流量时使用完全相同的窗口、Target、Chain、aggregation=counter_delta_per_second_sum 和 schemaVersion=3fs-counters-v1。不同统计口径不可合并，缺失不填零。没有完整来源时仍可查询部分证据，模拟不得据此宣称可行。超出并发恢复预算时保留降级快照。
 
-未设置 `spec.observation.policyRef` 时，观测使用默认策略，在线计划可另行绑定策略。设置后，Controller 检查同命名空间策略的 clusterRef、Ready、代次和有效摘要。采集后记录 `status.observationPolicyHash`。指定策略不可用时采集失败并退避。计划、在线 doctor 和 lab prepare 拒绝与已固定策略不一致的结果。更改策略后等候下一个成功采集周期。离线快照仍需提供受控的策略副本。
+未设置 `spec.observation.policyRef` 时，观测使用默认策略，在线计划可另行绑定策略。设置后，Controller 检查同命名空间策略的 clusterRef、Ready、代次和有效摘要。采集后记录 `status.observationPolicyHash`。指定策略不可用时采集失败并退避。计划、在线 doctor 和 lab prepare 拒绝与已固定策略不一致的结果。更改策略后等候下一个成功采集周期。观测按规范化内容摘要判定等价，同名同内容重建策略不改变该摘要。计划另行绑定 UID 和代次，旧审批不能跨对象复用。离线快照仍需提供受控的策略副本。
 
 ## 建议与审批
 

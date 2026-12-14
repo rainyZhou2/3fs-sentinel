@@ -1,7 +1,7 @@
 "use strict";
 
 const $ = id => document.getElementById(id);
-const sections = {overview:"集群概览", nodes:"节点", targets:"Target", chains:"复制链", tables:"链表", risks:"链风险", recoveries:"恢复任务", simulate:"影响模拟", plans:"维护计划"};
+const sections = {overview:"集群概览", nodes:"节点", targets:"Target", chains:"复制链", tables:"链表", risks:"链风险", recoveries:"恢复任务", trends:"趋势与作业", simulate:"影响模拟", plans:"维护计划"};
 const riskNames = {
   HeadOrTailRoleRisk:"链头或链尾不可服务", PhysicalDeviceSharedOrUnknown:"设备共享或未知",
   ServingReplicaReduced:"服务副本不足", FailureDomainShared:"故障域不满足策略",
@@ -65,7 +65,7 @@ function navigation() {
   for (const [key,title] of Object.entries(sections)) {
     if (labels[key]) nav.append(el("small","",labels[key]));
     const item=button(title,()=>show(key),"");
-    item.prepend(icon(key));
+    item.prepend(icon(key==="trends"?"risks":key));
     item.dataset.page=key;
     nav.append(item);
   }
@@ -199,6 +199,7 @@ function show(key,params={}) {
     if (summary) for (const b of content.querySelectorAll("button")) b.disabled=true;
     return;
   }
+  if (key==="trends") return trends(params);
   if (key==="plans"||key==="simulate") return tool(key,params);
   filters(key,params);
   load(key,params,data=>content.append(list(key,data,offset=>show(key,{...params,offset}))));
@@ -465,3 +466,44 @@ function plan(result,data,name) {
   if (data.conditions?.length) result.append(el("div","panel list",table(["条件","状态","原因","最近变化"],data.conditions.map(c=>[c.type,c.status,c.reason,timestamp(c.lastTransitionTime)]))));
 }
 navigation();
+
+function trends(params) {
+  const form=el("form","toolbar");
+  const fields={before:field("较早的快照 SHA-256",params.before),node:field("推演故障节点",params.node),workload:field("作业 ID",params.workload)};
+  const mode=select({all:"所有作业",affected:"只看推演受影响作业"},params.affectedOnly?"affected":"all","作业范围");
+  form.append(...Object.values(fields),mode,el("button","primary","重新比较"));
+  form.onsubmit=event=>{
+    event.preventDefault();
+    const next={};
+    for (const [key,input] of Object.entries(fields)) if (input.value.trim()) next[key]=input.value.trim();
+    if (mode.value==="affected") next.affectedOnly="true";
+    show("trends",next);
+  };
+  content.append(el("section","panel stack",el("p","","按当前策略重算。可填写更早的同集群快照进行比较。节点故障推演描述链表暴露范围，时间重叠不能验证故障原因。"),form));
+  load("trends",params,data=>{
+    const rows=data.frames.map(x=>[timestamp(x.observedAt),x.configVersion,number(x.atRiskChains),number(x.recoveryTasks),number(x.maxRecoverySeconds),
+      number(x.peakReadBps),number(x.peakWriteBps),x.complete?"完整":x.missingReasons?.join(" · ")||"证据不足",x.versionChanges?.join(" · ")||"—"]);
+    const latest=data.frames.at(-1);
+    content.append(el("section","panel stack",el("h2","","观测与风险"),facts({"重算策略":data.policyName,"策略 SHA-256":data.policyHash,
+      "当前风险链":latest.atRiskChains,"风险链变化":latest.delta?.atRiskChains??"不可比较","待核实发现":latest.unconfirmedFindings}),
+      table(["观测时间","配置版本","风险链","恢复任务","最长恢复估计 (秒)","峰值读 (B/s)","峰值写 (B/s)","证据","版本变化"],rows)));
+    const exposure={Exposed:"推演受影响",NotExposed:"推演未受影响",Unknown:"未知",NotRequested:"未推演"};
+    const overlap={Observed:"同时出现",NoOverlap:"无重叠",NoBreach:"未违反 SLO",Unknown:"未知"};
+    const pager=el("div","row");
+    if (data.options.offset>0) pager.append(button("上一页",()=>show("trends",{...params,offset:Math.max(0,data.options.offset-data.options.limit)})));
+    if (data.frames.some(x=>x.nextOffset||x.deviceDifferenceCount>data.options.offset+data.options.limit)) pager.append(button("下一页",()=>show("trends",{...params,offset:data.options.offset+data.options.limit})));
+    for (const x of data.frames) {
+      if (x.deviceDifferences?.length) {
+        const location=y=>y?[y.nodeId,y.diskIndex??"未知",y.deviceId||"未知"].join(" / "):"—";
+        content.append(el("section","panel stack",el("h2","","磁盘映射变动与缺项 · "+timestamp(x.observedAt)),
+          table(["Target","原因","原节点 / 盘位 / 设备","现节点 / 盘位 / 设备"],x.deviceDifferences.map(d=>[d.targetId,d.reason,location(d.before),location(d.after)]))));
+      }
+      const jobs=x.workloads.map(w=>[w.id,w.kind,w.mapping==="Trusted"?w.chainTableId+"@"+w.tableVersion:w.reason||"未知",
+        timestamp(w.windowStart)+" – "+timestamp(w.windowEnd),number(w.observedP99Ms),overlap[w.coOccurrence],exposure[w.exposure],number(w.affectedChains)]);
+      content.append(el("section","panel stack",el("h2","","作业影响 · "+timestamp(x.observedAt)),
+        facts({"作业数":x.workloadStatus==="Unavailable"?"未采集":x.workloadCount,"映射未知":x.unknownMappings,"推演受影响":x.exposureStatus==="Projected"?x.affectedWorkloads:data.options.nodeId?"未知":"未推演","因果关系":"未知"}),
+        jobs.length?table(["作业","类型","链表与版本","观测窗口","P99 (ms)","与 SLO 异常重叠","节点推演","涉及链数"],jobs):el("p","","当前页无匹配的作业记录。")));
+    }
+    content.append(pager);
+  });
+}

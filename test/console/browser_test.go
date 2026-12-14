@@ -50,6 +50,7 @@ func TestBrowser(t *testing.T) {
 		snap.Paths = append(snap.Paths, model.PathHealth{Path: path, State: "Healthy", ObservedAt: now, Quality: q})
 	}
 	snap.Recoveries = []model.RecoveryTask{{ID: "rebuild-01", SourceTargetID: "13", DestinationTargetID: "14"}}
+	snap.Workloads = []model.WorkloadRecord{{ID: "checkpoint-01", Kind: "checkpoint", ChainTableID: "0", MappingTrusted: true, WindowStart: now.Add(-time.Minute), WindowEnd: now, Quality: q}}
 	m, err := store.PutSnapshot(&snap)
 	if err != nil {
 		t.Fatal(err)
