@@ -1,0 +1,105 @@
+package model
+
+import (
+	"fmt"
+	"math"
+	"strings"
+	"time"
+)
+
+func (q DataQuality) UsableAt(at time.Time, maxAge time.Duration) bool {
+	return q.Complete && !q.ObservedAt.IsZero() && !q.ObservedAt.After(at) && at.Sub(q.ObservedAt) <= maxAge && (q.StaleAfter.IsZero() || at.Before(q.StaleAfter))
+}
+
+func (m TargetMetrics) Aligned(other TargetMetrics) bool {
+	return m.WindowStart.Equal(other.WindowStart) && m.WindowEnd.Equal(other.WindowEnd) && m.Aggregation == other.Aggregation && m.SchemaVersion == other.SchemaVersion
+}
+
+func (m TargetMetrics) UsableAt(at time.Time, p Policy) bool {
+	return m.Quality.UsableAt(at, p.Guardrails.SnapshotMaxAge) && !m.WindowEnd.After(at) && at.Sub(m.WindowEnd) <= p.Guardrails.SnapshotMaxAge && m.WindowEnd.Sub(m.WindowStart) == p.BaselineWindow && m.SchemaVersion != "" && m.Aggregation != "" && m.ReadBPS != nil && m.WriteBPS != nil
+}
+
+func (a Action) Validate() error {
+	resource, target, recovery, candidate := a.ResourceID != "", a.TargetID != "" || a.State != "", len(a.RecoveryTasks) > 0, len(a.CandidateChains)+len(a.CandidateTables) > 0
+	switch a.Type {
+	case FailNode, FailRack, FailSSD, FailNetworkDomain, EvaluateMaintenance:
+		if strings.TrimSpace(a.ResourceID) != "" && !target && !recovery && !candidate {
+			return nil
+		}
+	case SetTargetState:
+		if !resource && strings.TrimSpace(a.TargetID) != "" && a.State.Valid() && !recovery && !candidate {
+			return nil
+		}
+	case AddRecoveryLoad:
+		if !resource && !target && recovery && !candidate {
+			return ValidateRecoveryTasks(a.RecoveryTasks)
+		}
+	case EvaluateChainCandidate:
+		if !resource && !target && !recovery && candidate {
+			if err := validateUnique("candidate chain", a.CandidateChains, func(c Chain) string { return c.ID }); err != nil {
+				return err
+			}
+			return validateUnique("candidate table", a.CandidateTables, func(c ChainTable) string { return c.ID + "@" + c.Version })
+		}
+	default:
+		return fmt.Errorf("unsupported action %q", a.Type)
+	}
+	return fmt.Errorf("missing or incompatible fields for action %q", a.Type)
+}
+func (s ServingState) Valid() bool {
+	return s == Serving || s == Syncing || s == Offline || s == Unknown
+}
+
+func ValidateRecoveryTasks(tasks []RecoveryTask) error {
+	if err := validateUnique("recovery task", tasks, func(t RecoveryTask) string { return t.ID }); err != nil {
+		return err
+	}
+	for _, task := range tasks {
+		if task.SourceTargetID == "" || task.DestinationTargetID == "" || task.SourceTargetID == task.DestinationTargetID {
+			return fmt.Errorf("recovery %q requires distinct target IDs", task.ID)
+		}
+		cap := task.NetworkCapacityBPS
+		if !finiteRange(cap.Lower, 0, math.MaxFloat64) || !finiteRange(cap.Upper, cap.Lower, math.MaxFloat64) || cap.Known && cap.Unit != "B/s" {
+			return fmt.Errorf("invalid network estimate for recovery %q", task.ID)
+		}
+		for _, v := range []*float64{task.PolicyLimitBPS, task.NetworkProductionBPS} {
+			if v != nil && !finiteRange(*v, 0, math.MaxFloat64) {
+				return fmt.Errorf("invalid recovery bandwidth for %q", task.ID)
+			}
+		}
+	}
+	return nil
+}
+
+func validateEvidence(s *ClusterSnapshot, targets map[string]Target) error {
+	if err := ValidateRecoveryTasks(s.Recoveries); err != nil {
+		return err
+	}
+	for _, task := range s.Recoveries {
+		for _, id := range []string{task.SourceTargetID, task.DestinationTargetID} {
+			if _, ok := targets[id]; !ok {
+				return fmt.Errorf("recovery %q references missing target %q", task.ID, id)
+			}
+		}
+	}
+	if err := validateUnique("path", s.Paths, func(p PathHealth) string { return p.Path }); err != nil {
+		return err
+	}
+	if err := validateUnique("workload", s.Workloads, func(w WorkloadRecord) string { return w.ID }); err != nil {
+		return err
+	}
+	for _, w := range s.Workloads {
+		if w.WindowStart.IsZero() || !w.WindowEnd.After(w.WindowStart) || w.ObservedP99MS != nil && !finiteRange(*w.ObservedP99MS, 0, math.MaxFloat64) {
+			return fmt.Errorf("invalid workload %q", w.ID)
+		}
+	}
+	if err := validateUnique("failure domain", s.FailureDomains, func(d FailureDomain) string { return d.Type + "/" + d.ID }); err != nil {
+		return err
+	}
+	for _, d := range s.FailureDomains {
+		if d.ID == "" || d.Type == "" || strings.Contains(d.Type, "/") {
+			return fmt.Errorf("invalid failure domain %q", d.ID)
+		}
+	}
+	return nil
+}
