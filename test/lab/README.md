@@ -38,4 +38,130 @@ bin/3fsrctl lab recovery --input "$DURING" --trace "$TRACE" --policy test/lab/po
 {"version":"v1","snapshotHash":"sha256:<64 hex>","completed":[{"taskId":"<task>","sampledAt":"<RFC3339>","completedAt":"<RFC3339>"}]}
 ```
 
-每次留存退出码、两个输入摘要、策略版本、输出及所有未覆盖样本。按故障域和负载分组汇总覆盖率、误差分布和区间命中率。另需用真实硬件计数器、训练作业映射和 Checkpoint 记录独立核对设备健康、业务影响与 SLO。仓库未内置现场采集器或验收阈值。
+每次留存退出码、两个输入摘要、策略版本、输出及所有未覆盖样本。按故障域和负载分组汇总覆盖率、误差分布和区间命中率。另需用真实硬件计数器、训练作业映射和 Checkpoint 记录独立核对设备健康、业务影响与 SLO。[Linux 采集器](../../deploy/collector/README.md)可提供设备和同步证据，验收阈值由现场事前确定。
+
+## 事前预测与批量验收
+
+先准备一个可恢复、有独立管理入口的隔离集群，使用可丢弃的副本数据。事前登记值班人、变更审批、目标与故障域、负载、时钟偏差上限、可接受的读流量误差、恢复区间命中率及中止条件。记录版本、策略文件、基线、预测摘要和外部审计时间。生产环境和唯一数据副本不得用于故障演练。停止条件、故障解除、数据一致性核查和清理由独立的演练流程负责。
+
+1. 在稳定负载下执行下列命令。命令从启用导出的 Controller 拉取最新基线，验证当前策略、位置覆盖、健康路径和恢复任务，保存预测前复查最新哈希与有效期。支持 Node、SSD、Rack、NetworkDomain。令牌只从受保护文件读取。输出目录必须是新路径。
+2. 将 `prediction.json`、分析包摘要和验收条件保存到独立审计记录。退出 10 可能已有被阻断的预测，不能据此放行。只有另行授权的演练负责人可以安排实际事件。按实际日志登记准确的 UTC 时间。超过 `validUntil` 或任何输入变化时重新取证。
+3. 收集事件后完整、稳定的观测窗口，核对故障集合和窗口期间的工作负载。若恢复已经混入窗口或必须提前解除故障，将样本标为不可比。禁止为了凑足窗口延长故障。独立采集恢复中的快照和任务完成记录，确认无残留故障、同步任务和异常数据后，按[恢复复核](../maintenance/README.md)重新判断。
+4. 在每个负载等级下分别验证四种故障类型。按实际事件安排重复次数，保留所有异常和未覆盖场景。只使用独立留出的演练数据检验修订后的模型，不要根据同一批结果调节验收门槛再宣称通过。
+
+```sh
+umask 077
+bin/3fsrctl lab prepare Node "$NODE_ID" --policy "$POLICY" \
+  --server "$SERVER" --cluster "$CLUSTER_ID" --token-file "$TOKEN_FILE" -o "$DRILL"
+bin/3fsrctl plan replay --input "$DRILL/baseline" --analysis "$DRILL/analysis"
+
+# 在事件后的有效窗口执行。恢复快照和完成时间另行留存。
+bin/3fsrctl snapshot export --server "$SERVER" --cluster "$CLUSTER_ID" \
+  --token-file "$TOKEN_FILE" -o "$DRILL/observed"
+bin/3fsrctl snapshot verify --input "$DRILL/observed"
+bin/3fsrctl lab calibrate --manifest "$MANIFEST" --policy "$POLICY" >"$REPORT"
+```
+
+清单采用严格 JSON。以下数字和路径仅用于说明格式。将阈值替换为事前约定值，摘要分别来自 `prediction.json` 的 `analysisHash` 和事后快照的 `contentHash`。文件路径相对清单目录解析。只打开可信本地清单。
+
+```json
+{
+  "version": "v1",
+  "maxReadMAEBps": 1000000,
+  "minRecoveryHitRate": 0.9,
+  "cases": [{
+    "id": "isolation-01",
+    "workload": "checkpoint",
+    "eventAt": "<RFC3339>",
+    "baseline": "run-01/baseline",
+    "analysis": "run-01/analysis",
+    "prediction": "run-01/prediction.json",
+    "analysisHash": "sha256:<64 hex>",
+    "observed": "run-01/observed",
+    "observedHash": "sha256:<64 hex>",
+    "recovery": "run-01/during",
+    "trace": "run-01/completed.json"
+  }]
+}
+```
+
+- 清单上限 1 MiB，每次 1 至 64 个事件，处理预算 10 分钟。每次只评估一个集群、同一策略修订。拒绝重复事件 ID、时间和快照。预测必须绑定基线并能逐字节复现规范化内容，支持一次单资源故障或一次 EvaluateMaintenance。历史数据允许省略 `prediction`，报告中不含 `preparedAt`，不能证明预测先于事件。即便有记录，本地哈希和时间也不能替代独立审计。
+- 每组按故障类型和负载分别报告每种模型的可比 Target 窗口数与加权绝对误差均值，单位 B/s。按可比窗口计权。故障集合不匹配、位置漂移、窗口不足等情况保留逐次原因并拒绝通过。链版本变化单列。不得把结果解读为根因准确率。
+- `recovery` 与 `trace` 同时提供或同时省略。恢复观测须在故障观测结束后，位置一致，任务目的 Target 须属于预测失败集合。使用上文的实际完成时间格式。设置 `minRecoveryHitRate` 时每个事件都须提供恢复证据。命中率以可对照任务为分母，证据不全阻断，无样本显示 null。只考核读流量时可省略该阈值。
+- 退出 0 表示所给样本满足所选门槛。退出 10 保留报告和未通过原因。退出 2、3、4、5 分别排查参数、证据完整性、分析条件和在线请求。结果用于调整测量与策略并安排复测。系统不会自动覆盖策略、向 3FS 注入故障或改变训练流量。
+
+## 本机复测
+
+先按[构建说明](../../README.md)准备 Go、Helm 和 Kubernetes 1.35 envtest 二进制。以下命令均在仓库根目录运行，无需现有集群的 kubeconfig 或 3FS 凭据。
+
+```sh
+make verify
+make integration KUBEBUILDER_ASSETS="$KUBEBUILDER_ASSETS" HELM="$HELM"
+make clickhouse-integration
+make scale-full
+make scale
+```
+
+- `make integration` 只在本地启动临时 API Server、etcd、回环服务和临时存储。它用 Helm 渲染的 RBAC 验证正常权限和额外授予 Secret 列举权时的拒绝。它还覆盖选主、存储失联与恢复、mTLS 采集、在线证据导出和策略复核。
+- 单独运行 `go test -race -tags=integration -count=1 ./internal/cli -run 'Test(OnlineLabEvidence|LoopbackReplicaLoss)$'` 可复测故障路径。测试关闭三个本机 HTTP 测试副本之一，用实际返回字节数核对负载转移，重新复制并校验数据，再重放 v2。设备、计数窗口、时间轴和恢复速率来自测试夹具。该用例不能衡量物理盘恢复耗时。
+- `make clickhouse-integration` 需要本地 Docker 及[指定摘要的镜像](../clickhouse/README.md)，包括兼容性、异常路径与 30 万位置的真实 SQL 采集。规模测试和[双副本监测](../ha/README.md)各自独立。短测不签发跨节点或 24 小时结论。
+- 使用 [make candidate](../packaging/README.md) 在新目录生成未发布的本地镜像和扫描结果。已存在的产物保持原状。
+
+## 现场证据与有效权限
+
+接入[实测计数和独立探针](../../deploy/collector/README.md)后，先等到可计算速率的连续采样和完整的 ClickHouse 观测窗口。下面的 RELEASE 必须与获批的 Gateway 发布标识完全一致。在线检查需要显式固定 `spec.observation.policyRef`、开启快照导出，并传入与 Controller 相同的本地策略。CLI 下载到私有临时目录，复查最新采集哈希、配置版本、完整性和策略摘要后删除临时副本。
+
+```sh
+bin/3fsrctl lab verify --server "$SERVER" --cluster "$CLUSTER_ID" \
+  --token-file "$TOKEN_FILE" --release "$RELEASE" --policy "$POLICY"
+bin/3fsrctl lab verify --input "$DURING" --release "$RELEASE" \
+  --policy "$POLICY" --require-recovery
+```
+
+检查管理 RPC、拓扑指纹、各存储节点的 RDMA 吞吐和接收错误计数、每个 Target 的 NVMe 归属、独立读探针、四条健康路径、每个 Serving 位置的 ClickHouse 来源和对齐窗口、Target 生产及背景流量和安全容量。恢复时额外检查同步目标、字节进度、路径预算和有效带宽估算。`--require-recovery` 要求存在活动任务。缺失、冲突、过期或没有覆盖时退出 10 并输出 reasons。允许零吞吐，不把未知计数填成零。快照有效期受当前预算最早失效时间约束。
+
+只在本地检查时可用 `--allow-buffered-probe` 接受缓冲读。现场应核对实际挂载与集群身份，使用 Linux FUSE direct 模式。离线校验仍检查当前新鲜度，但不确认快照是否为线上最新版本。报告依赖受信采集源，不能独立证明硬件存在或授予执行许可。
+
+权限检查须由独立审计身份运行。只使用可信 kubeconfig，需要读取指定 ServiceAccount 和创建 SubjectAccessReview 的权限。Controller 无需这两项权限。核对当前上下文，替换下面的命名空间、账户及全部具名读取项。
+
+```sh
+bin/3fsrctl lab permissions --kubeconfig "$AUDITOR_KUBECONFIG" \
+  --namespace reliability --service-account lab-3fsrf \
+  --secret gateway-ca --secret gateway-client --secret counters-read \
+  --secret metadata-status --secret lab-telemetry --configmap counters-config
+```
+
+命令检查账户 UID、CR 读取和状态写入、选主、事件、具名读取及跨命名空间、工作负载、凭据、节点与 RBAC 写入等拒绝项。它不读取 Secret 内容，不执行被检查的动作。账户更换、评估异常或超时均不通过。命令以代表性资源、名称和命名空间采样，无法穷尽其他具名授权。生产验收还应逐项复核 RoleBinding、ClusterRoleBinding、聚合权限、准入、外部服务 ACL 和实际网络隔离。
+
+## v2 演练闭环
+
+需要完整恢复核验时，事前准备受控 criteria 文件。以下阈值仅说明单位和格式，现场根据事前约定填写。此流程不会执行 3FS 管理动作。
+
+```json
+{"version":"v2","id":"isolation-01","workload":"checkpoint","release":"e23f2af","maxReadMAEBps":1000000,"minRecoveryHitRate":0.9}
+```
+
+```sh
+bin/3fsrctl lab prepare Node "$NODE_ID" --criteria "$CRITERIA" --policy "$POLICY" \
+  --server "$SERVER" --cluster "$CLUSTER_ID" --token-file "$TOKEN_FILE" -o "$DRILL"
+```
+
+预测结果和 criteria 一起写入 prediction.json。先在独立审计系统留存结果，核对允许范围、外部审批和有效期。仅在授权的隔离环境由现场系统管理事件。分别用上文的 snapshot export 保存故障稳定窗口、后续同步中和同步完成后的三次观测。无法取得可比窗口时保留失败记录，不延长故障。完成时间来自独立计量记录，不能由任务消失推断。
+
+将上方 v1 清单升级为下列格式。快照取 manifest 中的 contentHash，traceHash 取 completed.json 原始文件的 SHA-256，包含末尾换行。以 `shasum -a 256 "$DRILL/completed.json"` 计算，再添加 `sha256:` 前缀。用同一条 `lab calibrate` 命令重放。该操作按采集当时的时间点检查历史证据。
+
+```json
+{
+  "version":"v2","release":"e23f2af","maxReadMAEBps":1000000,"minRecoveryHitRate":0.9,
+  "cases":[{
+    "id":"isolation-01","workload":"checkpoint","eventAt":"<RFC3339>",
+    "baseline":"run-01/baseline","analysis":"run-01/analysis","analysisHash":"sha256:<64 hex>",
+    "prediction":"run-01/prediction.json","observed":"run-01/observed","observedHash":"sha256:<64 hex>",
+    "recovery":"run-01/during","recoveryHash":"sha256:<64 hex>",
+    "trace":"run-01/completed.json","traceHash":"sha256:<64 hex>",
+    "rejoined":"run-01/rejoined","rejoinedHash":"sha256:<64 hex>"
+  }]
+}
+```
+
+v2 要求阈值、版本、负载、事件 ID 与事前记录一致，预测通过模型约束，故障期保留可比的存活位置流量。恢复快照须有实测进度和可估算的任务。最后一次观测必须晚于所有完成记录，物理位置一致、全部 Target 恢复 Serving、无遗留恢复任务、探针和诊断通过。链版本变化单独统计，不允许使用校准结果继续执行后续维护。报告的命中率只覆盖所提交的任务和事件。跨事件存在选择偏差或无法取得完整样本时，须另外记录。v1 保留历史兼容性，不能用于出具 v2 闭环结论。

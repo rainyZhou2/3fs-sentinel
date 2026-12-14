@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"slices"
 	"time"
 
 	"github.com/3fsrf/3fs-reliability-fabric/internal/analyzer/recovery"
@@ -33,14 +32,19 @@ type Comparison struct {
 }
 
 func Compare(ctx context.Context, base, post *graph.Graph, p model.Policy, kind, id string, event time.Time) (Comparison, error) {
+	projection, err := (redirection.Analyzer{}).Analyze(ctx, base, p, kind, id)
+	if err != nil {
+		return Comparison{}, err
+	}
+	return CompareProjection(ctx, base, post, p, projection, event)
+}
+
+// CompareProjection scores the saved forecast without fitting it to the outcome.
+func CompareProjection(ctx context.Context, base, post *graph.Graph, p model.Policy, projection model.RedirectionResult, event time.Time) (Comparison, error) {
 	var r Comparison
 	a, b := base.Snapshot(), post.Snapshot()
 	if a.ClusterID != b.ClusterID || !event.After(a.CreatedAt) || !event.Before(b.ObservedAt) {
 		return r, fmt.Errorf("expected same-cluster captures strictly bracketing event")
-	}
-	projection, err := (redirection.Analyzer{}).Analyze(ctx, base, p, kind, id)
-	if err != nil {
-		return r, err
 	}
 	if !event.Before(planner.ValidUntil(a, p)) {
 		r.Limitations = append(r.Limitations, "baseline expired before or at event")
@@ -48,14 +52,14 @@ func Compare(ctx context.Context, base, post *graph.Graph, p model.Policy, kind,
 	blast := projection.Blast
 	r.PredictedTargets = len(blast.FailedTargetIDs)
 	r.PredictedChains = len(blast.AffectedChainIDs)
-	changed := a.ConfigVersion != b.ConfigVersion || a.Capabilities.Release != b.Capabilities.Release || len(a.Targets) != len(b.Targets) || len(a.Chains) != len(b.Chains)
+	changed := !base.SamePlacement(post)
 	lost := map[string]bool{}
 	for _, t := range a.Targets {
 		if err := ctx.Err(); err != nil {
 			return r, err
 		}
 		v, ok := post.Target(t.ID)
-		if !ok || !slices.Equal(base.DomainsForTarget(t.ID), post.DomainsForTarget(t.ID)) || t.NodeID != v.NodeID || t.PhysicalDevice != v.PhysicalDevice || !t.Quality.Complete || !v.Quality.Complete || v.State == model.Unknown || t.State == model.Unknown || model.NormalizeState(t.RawPublicState) != t.State || model.NormalizeState(v.RawPublicState) != v.State {
+		if !ok || !t.Quality.Complete || !v.Quality.Complete || v.State == model.Unknown || t.State == model.Unknown || model.NormalizeState(t.RawPublicState) != t.State || model.NormalizeState(v.RawPublicState) != v.State {
 			changed = true
 			continue
 		}
@@ -72,7 +76,7 @@ func Compare(ctx context.Context, base, post *graph.Graph, p model.Policy, kind,
 	observedChains := map[string]bool{}
 	for _, c := range a.Chains {
 		other, ok := post.Chain(c.ID)
-		if !ok || !c.Quality.Complete || !other.Quality.Complete || !slices.Equal(c.OrderedTargetIDs, other.OrderedTargetIDs) || !slices.Equal(c.PreferredTargetIDs, other.PreferredTargetIDs) {
+		if !ok || !c.Quality.Complete || !other.Quality.Complete {
 			changed = true
 		}
 		if ok && other.Version != c.Version {

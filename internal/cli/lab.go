@@ -2,21 +2,25 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"time"
 
 	"github.com/3fsrf/3fs-reliability-fabric/internal/analyzer/calibration"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/analyzer/recovery"
+	"github.com/3fsrf/3fs-reliability-fabric/internal/graph"
+	"github.com/3fsrf/3fs-reliability-fabric/internal/model"
+	"github.com/3fsrf/3fs-reliability-fabric/pkg/artifact"
 	"github.com/spf13/cobra"
 	strict "sigs.k8s.io/json"
 )
 
 func labCommand() *cobra.Command {
 	var input, policy, observed, event, trace string
-	root := &cobra.Command{Use: "lab", Short: "Compare isolated drill observations with predictions, offline"}
-	root.PersistentFlags().StringVar(&input, "input", "", "baseline snapshot")
+	root := &cobra.Command{Use: "lab", Short: "Record forecasts and compare isolated drill observations"}
+
 	root.PersistentFlags().StringVar(&policy, "policy", "", "policy YAML used for the prediction")
-	_ = root.MarkPersistentFlagRequired("input")
+
 	compare := &cobra.Command{Use: "compare <Node|SSD|Rack|NetworkDomain> <id>", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
 		at, err := time.Parse(time.RFC3339Nano, event)
 		if err != nil || at.After(time.Now()) {
@@ -52,72 +56,101 @@ func labCommand() *cobra.Command {
 	_ = compare.MarkFlagRequired("observed")
 	_ = compare.MarkFlagRequired("event-at")
 	measure := &cobra.Command{Use: "recovery", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		s, m, p, g, err := loadGraph(input, policy)
+		_, m, p, g, err := loadGraph(input, policy)
 		if err != nil {
 			return err
-		}
-		raw, err := readInput(trace, 1<<20, false)
-		if err != nil {
-			return exit(2, err)
-		}
-		var v struct {
-			Version   string `json:"version"`
-			Hash      string `json:"snapshotHash"`
-			Completed []struct {
-				ID     string    `json:"taskId"`
-				Sample time.Time `json:"sampledAt"`
-				End    time.Time `json:"completedAt"`
-			} `json:"completed"`
-		}
-		if issues, err := strict.UnmarshalStrict(raw, &v); err != nil || len(issues) > 0 || v.Version != "v1" || v.Hash != m.ContentHash || len(v.Completed) == 0 || len(v.Completed) > 1024 {
-			return exit(2, fmt.Errorf("invalid trace or snapshot binding"))
-		}
-		if !m.Complete || s.ConfigChangedDuringCapture || s.Stale(s.CreatedAt) || s.CreatedAt.After(time.Now()) || len(s.MissingData) > 0 {
-			return exit(4, fmt.Errorf("incomplete recovery snapshot"))
 		}
 		ctx, cancel := context.WithTimeout(cmd.Context(), 2*time.Minute)
 		defer cancel()
-		estimates, err := (recovery.Analyzer{}).Analyze(ctx, g, p, s.Recoveries)
+		report, err := evaluateRecovery(ctx, trace, g, m, p)
 		if err != nil {
-			return exit(4, err)
-		}
-		samples := map[string]time.Time{}
-		for _, t := range s.Recoveries {
-			samples[t.ID] = time.Time{}
-			if t.Evidence != nil {
-				samples[t.ID] = t.Evidence.ObservedAt
-			}
-		}
-		durations := map[string]float64{}
-		for _, c := range v.Completed {
-			sampled, exists := samples[c.ID]
-			_, dup := durations[c.ID]
-			if !exists || dup || !sampled.IsZero() && !sampled.Equal(c.Sample) || c.Sample.Before(s.ObservedAt) || c.Sample.After(s.CreatedAt) || !c.End.After(c.Sample) || c.End.After(time.Now()) {
-				return exit(2, fmt.Errorf("unknown or repeated task, invalid observation interval"))
-			}
-			durations[c.ID] = c.End.Sub(c.Sample).Seconds()
-		}
-		compared, within := 0, 0
-		for _, e := range estimates {
-			elapsed, ok := durations[e.TaskID]
-			if !ok || !e.RecoverySeconds.Known {
-				continue
-			}
-			compared++
-			if elapsed >= e.RecoverySeconds.Lower && elapsed <= e.RecoverySeconds.Upper {
-				within++
-			}
-		}
-		if err := printJSON(cmd, map[string]any{"snapshotHash": m.ContentHash, "tasks": len(estimates), "compared": compared, "withinInterval": within, "elapsedSeconds": durations, "estimates": estimates}); err != nil {
 			return err
 		}
-		if within != len(estimates) || compared == 0 {
+		if err := printJSON(cmd, report); err != nil {
+			return err
+		}
+		if report.Within != report.Tasks || report.Compared == 0 {
 			return exit(10, fmt.Errorf("missing outcome or recovery outside predicted interval"))
 		}
 		return nil
 	}}
 	measure.Flags().StringVar(&trace, "trace", "", "versioned recovery completion JSON")
 	_ = measure.MarkFlagRequired("trace")
-	root.AddCommand(compare, measure, permissionsCommand())
+	for _, c := range []*cobra.Command{compare, measure} {
+		c.Flags().StringVar(&input, "input", "", "baseline snapshot")
+		_ = c.MarkFlagRequired("input")
+	}
+	root.AddCommand(compare, measure, permissionsCommand(), verifyLabCommand(&policy), prepareCommand(&policy), calibrateCommand(&policy))
 	return root
+}
+
+type recoveryObservation struct {
+	TraceHash      string                 `json:"traceHash"`
+	LastCompletion time.Time              `json:"lastCompletion"`
+	Hash           string                 `json:"snapshotHash"`
+	Tasks          int                    `json:"tasks"`
+	Compared       int                    `json:"compared"`
+	Within         int                    `json:"withinInterval"`
+	Elapsed        map[string]float64     `json:"elapsedSeconds"`
+	Estimates      []model.RecoveryResult `json:"estimates"`
+}
+
+func evaluateRecovery(ctx context.Context, trace string, g *graph.Graph, m artifact.Manifest, p model.Policy) (recoveryObservation, error) {
+	s := g.Snapshot()
+	raw, err := readInput(trace, 1<<20, false)
+	if err != nil {
+		return recoveryObservation{}, exit(2, err)
+	}
+	var v struct {
+		Version   string `json:"version"`
+		Hash      string `json:"snapshotHash"`
+		Completed []struct {
+			ID     string    `json:"taskId"`
+			Sample time.Time `json:"sampledAt"`
+			End    time.Time `json:"completedAt"`
+		} `json:"completed"`
+	}
+	if issues, err := strict.UnmarshalStrict(raw, &v); err != nil || len(issues) > 0 || v.Version != "v1" || v.Hash != m.ContentHash || len(v.Completed) == 0 || len(v.Completed) > 1024 {
+		return recoveryObservation{}, exit(2, fmt.Errorf("invalid trace or snapshot binding"))
+	}
+	if !m.Complete || s.ConfigChangedDuringCapture || s.Stale(s.CreatedAt) || s.CreatedAt.After(time.Now()) || len(s.MissingData) > 0 {
+		return recoveryObservation{}, exit(4, fmt.Errorf("incomplete recovery snapshot"))
+	}
+
+	estimates, err := (recovery.Analyzer{}).Analyze(ctx, g, p, s.Recoveries)
+	if err != nil {
+		return recoveryObservation{}, exit(4, err)
+	}
+	samples := map[string]time.Time{}
+	for _, t := range s.Recoveries {
+		samples[t.ID] = time.Time{}
+		if t.Evidence != nil {
+			samples[t.ID] = t.Evidence.ObservedAt
+		}
+	}
+	durations := map[string]float64{}
+	var latest time.Time
+	for _, c := range v.Completed {
+		sampled, exists := samples[c.ID]
+		_, dup := durations[c.ID]
+		if !exists || dup || !sampled.IsZero() && !sampled.Equal(c.Sample) || c.Sample.Before(s.ObservedAt) || c.Sample.After(s.CreatedAt) || !c.End.After(c.Sample) || c.End.After(time.Now()) {
+			return recoveryObservation{}, exit(2, fmt.Errorf("unknown or repeated task, invalid observation interval"))
+		}
+		if c.End.After(latest) {
+			latest = c.End
+		}
+		durations[c.ID] = c.End.Sub(c.Sample).Seconds()
+	}
+	compared, within := 0, 0
+	for _, e := range estimates {
+		elapsed, ok := durations[e.TaskID]
+		if !ok || !e.RecoverySeconds.Known {
+			continue
+		}
+		compared++
+		if elapsed >= e.RecoverySeconds.Lower && elapsed <= e.RecoverySeconds.Upper {
+			within++
+		}
+	}
+	return recoveryObservation{TraceHash: fmt.Sprintf("sha256:%x", sha256.Sum256(raw)), LastCompletion: latest, Hash: m.ContentHash, Tasks: len(estimates), Compared: compared, Within: within, Elapsed: durations, Estimates: estimates}, nil
 }
