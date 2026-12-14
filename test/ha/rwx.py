@@ -76,11 +76,19 @@ def publish_marker(path, data, fd):
     os.fsync(fd)
 
 
-def exchange(root, fd, writer, deadline):
+def exchange(root, lock_fd, writer, deadline):
+    fd = os.open(wait(root, deadline), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        return exchange_at(root, lock_fd, fd, writer, deadline)
+    finally:
+        os.close(fd)
+
+
+def exchange_at(root, lock_fd, parent_fd, writer, deadline):
     ready, ack, unlocked, done = (root / name for name in ("ready", "ack", "unlocked", "done"))
     published = root / "published"
     if writer:
-        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        fcntl.flock(lock_fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         nonce = secrets.token_bytes(32)
         stage = root / "staging"
         stage.mkdir(mode=0o700)
@@ -90,18 +98,18 @@ def exchange(root, fd, writer, deadline):
             os.fsync(child)
         finally:
             os.close(child)
-        publish_marker(ready, b"", fd)
+        publish_marker(ready, b"", parent_fd)
         stage.rename(published)
-        os.fsync(fd)
+        os.fsync(parent_fd)
         if read(wait(ack, deadline)) != nonce:
             raise ValueError("reader observed a different publication")
-        fcntl.flock(fd, fcntl.LOCK_UN)
-        publish_marker(unlocked, b"", fd)
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        publish_marker(unlocked, b"", parent_fd)
         wait(done, deadline)
     else:
         wait(ready, deadline)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             pass
         else:
@@ -109,11 +117,11 @@ def exchange(root, fd, writer, deadline):
         nonce = read(wait(published, deadline) / "content")
         if len(nonce) != 32:
             raise ValueError("partial publication")
-        publish_marker(ack, nonce, fd)
+        publish_marker(ack, nonce, parent_fd)
         wait(unlocked, deadline)
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        fcntl.flock(fd, fcntl.LOCK_UN)
-        publish_marker(done, b"", fd)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        publish_marker(done, b"", parent_fd)
     return digest(nonce)
 
 

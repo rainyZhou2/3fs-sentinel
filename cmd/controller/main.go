@@ -6,6 +6,7 @@ import (
 	controller "github.com/3fsrf/3fs-reliability-fabric/internal/controller"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/observability"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/provider/factory"
+	"github.com/3fsrf/3fs-reliability-fabric/internal/provider/foundationdb"
 	"github.com/3fsrf/3fs-reliability-fabric/pkg/artifact"
 	"github.com/go-logr/logr"
 	"github.com/prometheus/client_golang/prometheus"
@@ -49,8 +50,16 @@ func run() error {
 	proof := flag.String("approval-key-file", "", "shared approval signing key")
 	fdb := flag.String("fdbcli", "", "absolute path to fdbcli")
 	flag.Parse()
-	if len(validation.IsDNS1123Label(*ns)) != 0 || !filepath.IsAbs(*root) || *ttl != 0 && *ttl < time.Hour || *fdb != "" && !filepath.IsAbs(*fdb) {
+	if len(validation.IsDNS1123Label(*ns)) != 0 || !filepath.IsAbs(*root) || *ttl != 0 && *ttl < time.Hour {
 		return fmt.Errorf("invalid namespace, retention or absolute path")
+	}
+	ctx := ctrl.SetupSignalHandler()
+	if *fdb != "" {
+		started := time.Now()
+		if err := foundationdb.Preflight(ctx, *fdb); err != nil {
+			return fmt.Errorf("foundationdb startup preflight failed after %s: %w", time.Since(started), err)
+		}
+		slog.Info("provider preflight completed", "provider", "foundationdb", "duration", time.Since(started))
 	}
 	token, err := readCredential(*tokenFile, true)
 	if err != nil {
@@ -94,7 +103,6 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	ctx := ctrl.SetupSignalHandler()
 	metrics := observability.NewMetrics()
 	metrics.Registry.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "srf_leader", Help: "Whether this replica has leadership."}, func() float64 {
 		select {

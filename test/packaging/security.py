@@ -14,11 +14,21 @@ from verify_oci import verify as verify_oci
 
 DIST = Path("dist")
 ARCHES = ("amd64", "arm64")
+PROGRAMS = ("3fsrfd", "3fsrctl", "3fsrf-admin-gateway", "3fsrf-collector")
+LAYOUT = "3fsrf-release/v2\n"
 TRIVY = ["trivy", "--disable-telemetry", "--skip-version-check"]
+
+
+def build_env():
+    env = dict(os.environ, GOWORK="off", PYTHONDONTWRITEBYTECODE="1")
+    for key in ("MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKEOVERRIDES", "MAKEFILES", "MAKELEVEL"):
+        env.pop(key, None)
+    return env
 
 
 def run(*args, capture=False):
     return subprocess.run(args, timeout=480, check=True, stdin=subprocess.DEVNULL,
+                          env=build_env() if args[0] == "make" else None,
                           stdout=subprocess.PIPE if capture else None, stderr=subprocess.PIPE if capture else None, text=True).stdout
 
 
@@ -106,14 +116,68 @@ def scan(target, name, args, output, licenses=False):
         (output / (name+".json")).write_text(json.dumps(counts, sort_keys=True)+"\n")
 
 
-def payload(output):
+def payload(output, programs=PROGRAMS, dist=DIST):
     files = [output/"source.json", output/"commit", output/"toolchain"]
     for arch in ARCHES:
-        files.append(DIST/f"3fsrfd-{arch}.oci.tar")
-        files.extend(DIST/f"linux-{arch}"/name for name in ("3fsrfd", "3fsrctl", "3fsrf-admin-gateway", "3fsrf-collector"))
+        files.append(dist/f"3fsrfd-{arch}.oci.tar")
+        files.extend(dist/f"linux-{arch}"/name for name in programs)
         for kind in ("image", "binaries"):
             files.extend(output/f"{arch}-{kind}.{ext}" for ext in ("cdx.json", "json"))
     return files
+
+
+def require_tree(root, files):
+    # Check every directory explicitly. Do not follow links or descend into extra subtrees.
+    children = {}
+    root = root.absolute()
+    for path in files:
+        path = path.absolute()
+        if not path.is_relative_to(root):
+            raise ValueError("payload path outside release directory")
+        while path != root:
+            children.setdefault(path.parent, set()).add(path.name)
+            path = path.parent
+    for parent, names in sorted(children.items(), key=lambda item: len(item[0].parts)):
+        if parent.is_symlink() or not parent.is_dir():
+            raise ValueError("unsafe release directory")
+        for child in parent.iterdir():
+            if child.name not in names or child.is_symlink():
+                raise ValueError("unexpected release entry")
+            names.remove(child.name)
+        if names:
+            raise ValueError("incomplete release layout")
+    for path in files:
+        if not path.is_file() or path.stat().st_size == 0:
+            raise ValueError("missing or empty release file")
+
+
+def verify_release(output, public):
+    if output.parent != DIST or output.is_symlink() or DIST.is_symlink():
+        raise ValueError("expected isolated release under dist")
+    manifest = output / "SHA256SUMS"
+    signature = output / "SHA256SUMS.sig"
+    for path in (manifest, signature):
+        if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 65536:
+            raise ValueError("missing or invalid signed inventory")
+    signed = manifest.read_bytes()
+    subprocess.run(["openssl", "dgst", "-sha256", "-verify", public, "-signature", signature],
+                   input=signed, check=True, capture_output=True, timeout=30)
+    # The authenticated manifest chooses between the three exact historical sets.
+    names = [row[66:] for row in signed.decode("ascii").splitlines()]
+    for programs, versioned in ((PROGRAMS, True), (PROGRAMS, False), (PROGRAMS[:-1], False)):
+        files = payload(output, programs)
+        if versioned:
+            files.append(output / "layout")
+        expected = [("reports/"+f.name if f.parent == output else f.as_posix()) for f in files]
+        if sorted(names) != sorted(expected):
+            continue
+        require_tree(DIST, [*files, manifest, signature])
+        if versioned and (output/"layout").read_bytes() != LAYOUT.encode():
+            raise ValueError("unsupported release layout")
+        if inventory(files) != signed or manifest.read_bytes() != signed:
+            raise ValueError("signed inventory mismatch")
+        return
+    raise ValueError("unrecognized signed payload set")
 
 
 def commit():
@@ -141,7 +205,7 @@ def main():
     args = parser.parse_args()
     output = args.output
     if args.mode == "verify":
-        verify(payload(output), output/"SHA256SUMS", Path(os.environ["VERIFY_PUBLIC_KEY"]))
+        verify_release(output, Path(os.environ["VERIFY_PUBLIC_KEY"]))
         return
     signing = args.mode == "sign"
     revision = commit() if signing else "local-unreleased\n"
@@ -191,7 +255,9 @@ def main():
             if commit() != revision:
                 raise ValueError("source changed during verification")
             # Sign stable relative names inside the output directory before atomic publication.
-            files = payload(stage)
+            (stage/"layout").write_text(LAYOUT)
+            files = [*payload(stage), stage/"layout"]
+            require_tree(DIST, files)
             sign(files, stage/"SHA256SUMS", Path(os.environ["SIGNING_KEY"]), Path(os.environ["VERIFY_PUBLIC_KEY"]))
         stage.rename(output)
 

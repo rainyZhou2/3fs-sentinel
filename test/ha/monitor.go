@@ -37,6 +37,7 @@ type sample struct {
 	Hash            string        `json:"snapshotHash,omitempty"`
 	Policy          string        `json:"policyHash,omitempty"`
 	Version         string        `json:"configVersion,omitempty"`
+	Created         *time.Time    `json:"createdAt,omitempty"`
 	Observed        *time.Time    `json:"observedAt,omitempty"`
 	Age             *int64        `json:"ageSeconds,omitempty"`
 	Elapsed         time.Duration `json:"latencyNs"`
@@ -47,6 +48,7 @@ type monitor struct {
 	Polls                                  int           `json:"polls"`
 	ImpairedPolls                          int           `json:"impairedPolls"`
 	Advances                               int           `json:"newPublications"`
+	NewObservations                        int           `json:"newObservations"`
 	Leader                                 int           `json:"leaderSlot"`
 	Changes                                int           `json:"leaderChanges"`
 	Confirmed                              int           `json:"confirmedChanges"`
@@ -57,7 +59,9 @@ type monitor struct {
 	LongestRecovery                        time.Duration `json:"longestRecoveryNs"`
 	Phase                                  string        `json:"phase"`
 	started, previous, lastGood, changedAt time.Time
-	seen                                   [2]time.Time
+	seen, published                        [2]time.Time
+	seenHash                               [2]string
+	lastCreated                            time.Time
 	lastSource, unavailableAt              time.Time
 }
 
@@ -85,14 +89,21 @@ func (m *monitor) observe(at time.Time, pair [2]sample) error {
 			}
 			elected = i + 1
 		}
-		if p.Status == "ok" {
-			if p.Leader == nil || p.Observed == nil || p.Hash == "" {
+		if p.Status == "ok" && (p.Leader == nil || p.Observed == nil) {
+			return errors.New("invalid_sample")
+		}
+		// Manifest integrity is independent of freshness and capture health.
+		if p.Observed != nil {
+			if p.Created == nil || p.Hash == "" || p.Created.Before(*p.Observed) || p.Created.After(at) {
 				return errors.New("invalid_sample")
 			}
-			if p.Observed.Before(m.seen[i]) {
+			if p.Observed.Before(m.seen[i]) || p.Created.Before(m.published[i]) {
 				return errors.New("snapshot_regressed")
 			}
-			m.seen[i] = *p.Observed
+			if p.Created.Equal(m.published[i]) && p.Hash != m.seenHash[i] {
+				return errors.New("conflicting_publication")
+			}
+			m.seen[i], m.published[i], m.seenHash[i] = *p.Observed, *p.Created, p.Hash
 		}
 	}
 	a, b := pair[0], pair[1]
@@ -100,12 +111,12 @@ func (m *monitor) observe(at time.Time, pair [2]sample) error {
 		return errors.New("same_replica_address")
 	}
 	converged := elected != 0 && a.Status == "ok" && b.Status == "ok" && a.Hash == b.Hash &&
-		a.Version == b.Version && a.Policy == b.Policy && a.Observed.Equal(*b.Observed)
+		a.Version == b.Version && a.Policy == b.Policy && a.Observed.Equal(*b.Observed) && a.Created.Equal(*b.Created)
 	if first {
 		if !converged {
 			return errors.New("no_healthy_baseline")
 		}
-		m.Leader, m.LastHash, m.lastSource = elected, a.Hash, *a.Observed
+		m.Leader, m.LastHash, m.lastSource, m.lastCreated = elected, a.Hash, *a.Observed, *a.Created
 	} else if elected != 0 && m.Leader != elected {
 		if !m.changedAt.IsZero() {
 			return errors.New("takeover_interrupted")
@@ -115,11 +126,15 @@ func (m *monitor) observe(at time.Time, pair [2]sample) error {
 	}
 	recovering := m.Phase != "stable" && !first
 	if converged && a.Hash != m.LastHash {
-		if !a.Observed.After(m.lastSource) {
+		if !a.Created.After(m.lastCreated) {
 			return errors.New("non_advancing_publication")
 		}
 		m.Advances++
-		m.LastHash, m.lastSource = a.Hash, *a.Observed
+		m.LastHash, m.lastCreated = a.Hash, *a.Created
+		if a.Observed.After(m.lastSource) {
+			m.NewObservations++
+			m.lastSource = *a.Observed
+		}
 	}
 	if (a.Status != "ok" || b.Status != "ok" || elected == 0) && m.unavailableAt.IsZero() {
 		m.unavailableAt = at
@@ -171,6 +186,8 @@ func (m monitor) finish() error {
 		return errors.New("incomplete_recovery")
 	case m.Advances == 0:
 		return errors.New("no_new_publication")
+	case m.NewObservations == 0:
+		return errors.New("no_new_observation")
 	case m.Limits.RequireFailover && m.Confirmed == 0:
 		return errors.New("no_confirmed_failover")
 	}

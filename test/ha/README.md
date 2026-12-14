@@ -115,3 +115,11 @@ go build -mod=readonly -trimpath -o "$EVIDENCE/ha-monitor" ./test/ha &&
 - 每行一个 `controller-http/v1` 对象。同一 `run` 应有一条 `start`、连续编号的 `sample` 和最后一条 `summary`。时间为 UTC，时长字段以 `Ns` 标识纳秒。检查 `state.maxPollGapNs`、`state.impairedNs`、`state.longestRecoveryNs`、`state.leaderChanges`、`state.confirmedChanges` 和每端状态、哈希、年龄、请求耗时。保留原始日志与退出码，限制证据访问。
 - 只有命令退出 0 且最终 `passed=true` 才表示所选门槛通过。24 小时还须 `covered24h=true`。切换验收还须启用 `-require-failover` 并确认至少一次更换。中断、缺失尾记录或写入失败均不可用于验收。停止监测只需终止本机进程，无配置、权限或数据回滚。
 - HTTP 观测无法独立证明 Kubernetes Lease 所有权、两次采样之间从未出现双主、真实节点身份或进程资源长期稳定。同步收集 Lease 变更、Pod 日志、采集失败与重试、进程 RSS、CPU、API 延迟、卷用量及恢复后的卷内校验。结合[准入与最小权限](../review/README.md)、[真实 Lab](../lab/README.md) 和[合成长稳](../scale/README.md) 分项验收。
+
+### 同一观测窗口内的多次发布
+
+监测保留清单创建时间 `createdAt` 和观测起点 `observedAt`。前者来自清单的 CreatedAt，作为发布顺序的依据，不能证明文件实际落盘时间。每个副本一旦取得已校验的清单，即使报告过期、采集不完整或轮询中发生角色切换，也检查两个时间是否回退。相同创建时间对应不同摘要视为冲突。
+
+两端收敛到较晚创建的新摘要时增加 `newPublications`。只有观测起点也向前推进才增加 `newObservations`。同一计数窗口的多次发布可以保持健康，不会刷新数据年龄、确认接管或单独满足结束要求。验收至少需要一次新发布及一次新观测。旧日志缺少这些字段，不能补算新版结论。
+
+RWX 脚本以会话目录持锁，两个方向分别同步 `forward`、`reverse` 中每次重命名涉及的直接父目录。同步失败须停止并保留会话排查。可运行 `python3 -m unittest discover -s test/ha` 在临时本机目录注入这类失败。回滚脚本无需修改共享卷格式，用新会话重新核验。

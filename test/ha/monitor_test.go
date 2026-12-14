@@ -15,7 +15,7 @@ func pair(leader int, hash string, at time.Time) [2]sample {
 	var values [2]sample
 	for i := range values {
 		elected := i+1 == leader
-		values[i] = sample{Leader: &elected, Hash: "sha256:" + strings.Repeat(hash, 64), Observed: &at, Status: "ok"}
+		values[i] = sample{Leader: &elected, Hash: "sha256:" + strings.Repeat(hash, 64), Observed: &at, Created: &at, Status: "ok"}
 	}
 	return values
 }
@@ -227,6 +227,38 @@ func TestBudgetValidation(t *testing.T) {
 		change(&cfg)
 		if cfg.validate() == nil {
 			t.Error("accepted invalid budget", i)
+		}
+	}
+}
+
+func TestIndependentPublicationAndObservationClocks(t *testing.T) {
+	now := time.Now()
+	cfg := testLimits()
+	cfg.RequireFailover = false
+	m := monitor{Limits: cfg}
+	for i := 0; i <= 6; i++ {
+		at := now.Add(time.Duration(i) * time.Second)
+		v := pair(1, string(rune('a'+i)), now)
+		for j := range v {
+			v[j].Created = &at
+		}
+		if err := m.observe(at, v); err != nil {
+			t.Fatal(i, err)
+		}
+	}
+	if err := m.finish(); err == nil || err.Error() != "no_new_observation" || m.Advances != 6 || m.NewObservations != 0 {
+		t.Fatal(m, err)
+	}
+	at := now.Add(7 * time.Second)
+	if err := m.observe(at, pair(1, "f", at)); err != nil || m.finish() != nil || m.NewObservations != 1 {
+		t.Fatal(m, err)
+	}
+	for _, status := range []string{"stale", "capture_incomplete", "role_changed_during_poll"} {
+		stale := pair(1, "a", now.Add(-2*time.Minute))
+		stale[0].Status = status
+		copy := m
+		if err := copy.observe(at.Add(time.Second), stale); err == nil || err.Error() != "snapshot_regressed" {
+			t.Fatal(status, err)
 		}
 	}
 }

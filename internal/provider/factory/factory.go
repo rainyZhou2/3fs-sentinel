@@ -1,10 +1,9 @@
 package factory
 
 import (
+	"bytes"
 	"context"
 	"fmt"
-	"github.com/3fsrf/3fs-reliability-fabric/internal/provider/foundationdb"
-	"github.com/3fsrf/3fs-reliability-fabric/internal/provider/telemetry"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,7 +13,9 @@ import (
 	"github.com/3fsrf/3fs-reliability-fabric/internal/provider/admin"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/provider/aiworkload"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/provider/clickhouse"
+	"github.com/3fsrf/3fs-reliability-fabric/internal/provider/foundationdb"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/provider/hardware"
+	"github.com/3fsrf/3fs-reliability-fabric/internal/provider/telemetry"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -27,6 +28,14 @@ type Factory struct {
 }
 
 func (f Factory) Providers(ctx context.Context, cluster *v1alpha1.StorageCluster) ([]provider.Provider, func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	if cluster.Spec.FoundationDBSecretRef != nil {
+		if err := foundationdb.CheckBinary(f.FDBBinary); err != nil {
+			return nil, nil, err
+		}
+	}
 	temp, err := os.MkdirTemp("", "3fsrf-credentials-*")
 	if err != nil {
 		return nil, nil, err
@@ -117,14 +126,14 @@ func (f Factory) Providers(ctx context.Context, cluster *v1alpha1.StorageCluster
 		providers = append(providers, provider)
 	}
 	if ref := cluster.Spec.FoundationDBSecretRef; ref != nil {
-		if !filepath.IsAbs(f.FDBBinary) {
-			cleanup()
-			return nil, nil, fmt.Errorf("absolute fdbcli path must be configured by operator")
-		}
 		data, err := f.secret(ctx, cluster.Namespace, corev1.SecretReference{Name: ref.Name}, "fdb.cluster")
 		if err != nil {
 			cleanup()
 			return nil, nil, err
+		}
+		if len(data) > 1<<20 || len(bytes.TrimSpace(data)) == 0 || bytes.IndexByte(data, 0) >= 0 {
+			cleanup()
+			return nil, nil, fmt.Errorf("invalid fdb.cluster Secret data")
 		}
 		path := filepath.Join(temp, "fdb.cluster")
 		if err := os.WriteFile(path, data, 0600); err != nil {

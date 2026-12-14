@@ -26,3 +26,32 @@ class TestCandidate(unittest.TestCase):
                              ".git/config", "dist/file", "file\nname"):
                 with self.assertRaises(ValueError, msg=relative):
                     candidate.snapshot(root, [relative])
+
+    def test_candidate_rejects_ignored_make_errors(self):
+        import os
+        import subprocess
+        from unittest.mock import patch
+        makefile = Path(__file__).resolve().parents[2]/"Makefile"
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run(["make", "-i", "-f", str(makefile), "candidate"],
+                                    cwd=tmp, capture_output=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"reject --ignore-errors", result.stderr)
+            self.assertFalse((Path(tmp)/"dist").exists())
+        with patch.dict(os.environ, MAKEFLAGS="i", MFLAGS="-i", GNUMAKEFLAGS="i", MAKEFILES="other"):
+            self.assertTrue({"MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKEFILES"}.isdisjoint(candidate.build_env()))
+
+    def test_candidate_requires_complete_set_before_publish(self):
+        import os
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            previous = os.getcwd()
+            try:
+                os.chdir(tmp)
+                Path("Makefile").write_text("oci security:\n\t@mkdir -p dist\n")
+                with patch.object(candidate, "sources", return_value=["Makefile"]):
+                    with self.assertRaises(ValueError):
+                        candidate.main()
+                self.assertEqual(list(Path("dist").iterdir()), [])
+            finally:
+                os.chdir(previous)

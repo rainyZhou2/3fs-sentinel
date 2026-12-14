@@ -3,6 +3,8 @@ package cli
 import (
 	"context"
 	"fmt"
+	gomaps "maps"
+	"reflect"
 	"slices"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	authclient "k8s.io/client-go/kubernetes/typed/authorization/v1"
 	coreclient "k8s.io/client-go/kubernetes/typed/core/v1"
+	rbacclient "k8s.io/client-go/kubernetes/typed/rbac/v1"
 	"k8s.io/client-go/tools/clientcmd"
 )
 
@@ -22,6 +25,9 @@ type permissionCheck struct {
 }
 
 type permissionReport struct {
+	RBAC       rbacAudit         `json:"rbac"`
+	Rendered   bool              `json:"renderedRBAC"`
+	Unverified []string          `json:"unverified"`
 	Subject    string            `json:"subject"`
 	AccountUID string            `json:"accountUID"`
 	ObservedAt time.Time         `json:"observedAt"`
@@ -71,7 +77,8 @@ func permissionMatrix(ns string, secrets, maps []string) []permissionCheck {
 		add(false, ns, "", resource, "", "", "get", "list", "watch", "create", "delete", "update", "patch")
 		add(false, other, "", resource, "", "", "get", "list")
 	}
-	add(false, ns, "", "pods", "", "", "create", "patch", "delete")
+	add(false, ns, "", "pods", "", "", "create", "update", "patch", "delete")
+	add(false, ns, "", "pods", "binding", "", "create")
 	add(false, ns, "", "pods", "exec", "", "create")
 	add(false, ns, "", "pods", "eviction", "", "create")
 	add(false, ns, "", "serviceaccounts", "token", "", "create")
@@ -89,11 +96,28 @@ func permissionMatrix(ns string, secrets, maps []string) []permissionCheck {
 }
 
 func permissionsCommand() *cobra.Command {
-	var ns, sa, file string
+	var ns, sa, file, manifest string
 	var secrets, maps []string
 	c := &cobra.Command{Use: "permissions", Short: "Check the effective controller ServiceAccount grants via Kubernetes SubjectAccessReview", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		if file == "" || len(validation.IsDNS1123Label(ns)) != 0 || len(validation.IsDNS1123Subdomain(sa)) != 0 || len(secrets)+len(maps) > 256 {
 			return exit(2, fmt.Errorf("expected explicit kubeconfig, namespace, service account and at most 256 named reads"))
+		}
+		var rendered map[string]bool
+		if cmd.Flags().Changed("rbac") {
+			rules, err := renderedRules(manifest, ns, sa)
+			if err != nil {
+				return exit(2, err)
+			}
+			rendered, err = expandRole(rules)
+			if err != nil {
+				return exit(2, err)
+			}
+			if len(secrets)+len(maps) == 0 {
+				secrets, maps = providerNames(rules)
+			}
+			if len(secrets)+len(maps) > 256 {
+				return exit(2, fmt.Errorf("too many provider references"))
+			}
 		}
 		for _, names := range [][]string{secrets, maps} {
 			slices.Sort(names)
@@ -102,6 +126,11 @@ func permissionsCommand() *cobra.Command {
 					return exit(2, fmt.Errorf("invalid or duplicate provider reference"))
 				}
 			}
+		}
+		checks := permissionMatrix(ns, secrets, maps)
+		expected := controllerGrants(checks)
+		if rendered != nil && !gomaps.Equal(expected, rendered) {
+			return exit(2, fmt.Errorf("rendered Role differs from least-privilege controller grants or named reads"))
 		}
 		cfg, err := clientcmd.BuildConfigFromFlags("", file)
 		if err != nil || cfg.Insecure || validateHTTPS(cfg.Host) != nil {
@@ -120,12 +149,24 @@ func permissionsCommand() *cobra.Command {
 		if err != nil {
 			return exit(5, fmt.Errorf("cannot initialize authorization client"))
 		}
+		rbac, err := rbacclient.NewForConfig(cfg)
+		if err != nil {
+			return exit(5, fmt.Errorf("cannot initialize RBAC audit client"))
+		}
 		accounts := core.ServiceAccounts(ns)
 		before, err := accounts.Get(ctx, sa, metav1.GetOptions{})
-		if err != nil || before.DeletionTimestamp != nil || before.UID == "" {
+		if err != nil || before.DeletionTimestamp != nil || before.UID == "" || before.ResourceVersion == "" {
 			return exit(5, fmt.Errorf("service account missing or unreadable"))
 		}
-		report := permissionReport{Subject: "system:serviceaccount:" + ns + ":" + sa, AccountUID: string(before.UID), Checks: permissionMatrix(ns, secrets, maps), Passed: true}
+		audit, err := auditBindings(ctx, rbac, ns, sa, expected)
+		if err != nil {
+			return exit(5, err)
+		}
+		report := permissionReport{RBAC: audit, Rendered: rendered != nil, Unverified: []string{"NonRBACAuthorizersOutsideSampledChecks", "AdmissionAndExternalACLs"}, Subject: "system:serviceaccount:" + ns + ":" + sa, AccountUID: string(before.UID), Checks: checks, Passed: len(audit.Unexpected)+len(audit.Missing) == 0}
+		if before.AutomountServiceAccountToken == nil || *before.AutomountServiceAccountToken {
+			report.Passed = false
+			report.RBAC.Unexpected = append(report.RBAC.Unexpected, "ServiceAccountTokenAutomount")
+		}
 		for i := range report.Checks {
 			check := &report.Checks[i]
 			review := &auth.SubjectAccessReview{Spec: auth.SubjectAccessReviewSpec{User: report.Subject, UID: report.AccountUID, Groups: []string{"system:serviceaccounts", "system:serviceaccounts:" + ns, "system:authenticated"}, ResourceAttributes: &check.ResourceAttributes}}
@@ -136,8 +177,15 @@ func permissionsCommand() *cobra.Command {
 			check.Actual = reply.Status.Allowed
 			report.Passed = report.Passed && check.Expected == check.Actual
 		}
+		again, err := auditBindings(ctx, rbac, ns, sa, expected)
+		if err != nil {
+			return exit(5, err)
+		}
+		if !reflect.DeepEqual(audit, again) {
+			return exit(5, fmt.Errorf("RBAC changed during evaluation"))
+		}
 		after, err := accounts.Get(ctx, sa, metav1.GetOptions{})
-		if err != nil || after.UID != before.UID || after.DeletionTimestamp != nil {
+		if err != nil || after.UID != before.UID || after.ResourceVersion != before.ResourceVersion || after.DeletionTimestamp != nil {
 			return exit(5, fmt.Errorf("service account changed during evaluation"))
 		}
 		report.ObservedAt = time.Now().UTC()
@@ -150,6 +198,7 @@ func permissionsCommand() *cobra.Command {
 		return nil
 	}}
 	f := c.Flags()
+	f.StringVar(&manifest, "rbac", "", "Helm-rendered ServiceAccount, Role and RoleBinding template")
 	f.StringVar(&ns, "namespace", "", "controller namespace")
 	f.StringVar(&sa, "service-account", "", "controller ServiceAccount name")
 	f.StringVar(&file, "kubeconfig", "", "trusted reviewer's kubeconfig")

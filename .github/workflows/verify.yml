@@ -6,6 +6,30 @@ on:
 permissions:
   contents: read
 jobs:
+  live-fixtures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GOTOOLCHAIN: go1.26.12
+      GOFLAGS: -mod=readonly
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify ClickHouse tag-first and upstream layouts
+        run: |
+          docker pull clickhouse/clickhouse-server@sha256:86e6acceeacb49202fd694b77b4f7fcd6e022b52a29b0568fbfb4b05e8f6b2e7
+          make clickhouse-integration
+      - name: Verify the console with Chrome on loopback HTTPS
+        run: |
+          tools=$(mktemp -d)
+          cp test/packaging/browser/package*.json "$tools/"
+          npm ci --prefix "$tools" --ignore-scripts --omit=optional --no-audit --no-fund
+          export NODE_PATH="$tools/node_modules"
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          "$CHROMIUM_PATH" --version
+          node --check internal/httpserver/console/console.js
+          go test -mod=readonly -count=1 -tags=browser -timeout=2m ./test/console
   control-plane:
     runs-on: ubuntu-24.04
     timeout-minutes: 45

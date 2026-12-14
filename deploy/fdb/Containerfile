@@ -1,0 +1,8 @@
+ARG CONTROLLER_IMAGE
+ARG CLIENT_IMAGE
+FROM ${CONTROLLER_IMAGE} AS controller
+FROM ${CLIENT_IMAGE}
+COPY --from=controller --chown=0:0 --chmod=0555 /3fsrfd /3fsrfd
+USER 65532:65532
+RUN ["/usr/bin/fdbcli", "--version"]
+ENTRYPOINT ["/3fsrfd"]

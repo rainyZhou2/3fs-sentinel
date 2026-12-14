@@ -96,3 +96,27 @@ class TestBidirectional(unittest.TestCase):
         receipt["reader"]["boot"] = receipt["writer"]["boot"]
         with self.assertRaises(ValueError):
             verify(session, a, b)
+
+    def test_each_publication_parent_sync_failure_aborts(self):
+        import os
+        import time
+        from unittest.mock import patch
+
+        sync = os.fsync
+        for turn in ("forward", "reverse"):
+            for marker in ("ready", "published"):
+                with self.subTest(turn=turn, marker=marker), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    parent = root / turn
+                    parent.mkdir()
+                    lock = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+                    def fail_parent(fd):
+                        if os.path.samestat(os.fstat(fd), parent.stat()) and (parent/marker).exists():
+                            raise OSError("publication directory sync failed")
+                        sync(fd)
+                    try:
+                        with patch.object(rwx.os, "fsync", side_effect=fail_parent):
+                            with self.assertRaisesRegex(OSError, "publication directory sync failed"):
+                                rwx.exchange(parent, lock, True, time.monotonic()+0.5)
+                    finally:
+                        os.close(lock)

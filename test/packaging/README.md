@@ -42,3 +42,20 @@ shasum -a 256 -c SHA256SUMS
 命令取 Git 索引中的路径及未忽略的新文件，按工作树内容复制到私有临时目录。拒绝链接、非普通文件和输入变化。完成两种架构的 OCI 校验和完整扫描后，原子更名为 dist/candidate-随机标识，保留源码摘要清单 SOURCE、SHA256SUMS、两份 OCI、八个二进制、四份 SBOM 和 security 下的工具版本与检查计数。任何一步失败均不生成可用候选，不覆盖旧目录。没有签名或推送。仅可信的干净提交可进入上面的签名流程。
 
 govulncheck 默认使用 [Go 公共漏洞库](https://go.dev/doc/security/vuln/database)。若直连中断，可以用 `GOVULNDB=https://storage.googleapis.com/go-vulndb make candidate` 指定 [Go 项目公布的存储地址](https://go.googlesource.com/vuln.git/+/ed8b8d54f3eaef31dc89ec8c104f41e765098e17/README.md)。禁止自定义其他来源，缺少数据库时间时拒绝出具候选。复核 security/toolchain 中的 Go 和 Trivy 数据时间，未发现可达漏洞并不代替生产安全复核。
+
+## 文件集合与旧版签名
+
+候选、构建、扫描与签名目标拒绝 `make -i`。内部构建清除继承的 make 控制参数和自动加载文件设置。发布前核对两个架构的完整程序、OCI、SBOM、扫描及工具信息集合。空文件、异常链接、缺项和增项均拒绝。失败时保留原有候选目录，使用新的临时目录重试。
+
+签名和验签须使用独立的 `dist`，不要混放先前的检查报告、候选或其他制品。新签名包含 `reports/layout`，对应 `dist/signed/layout` 的内容为 `3fsrf-release/v2` 加换行。先用受信公钥验签，再按签名覆盖的完整文件名集合核对布局和各项摘要。兼容两种无版本标记的历史清单，分别为每架构三个程序（无 Collector）或四个程序。任何多余的程序、报告、目录或未签名文件都不能通过。回滚到旧验签器时须同时使用原版归档和原版文件布局，禁止删除新标记或重写签名清单。
+
+## CI 隔离回归
+
+`live-fixtures` 使用与 `test/clickhouse/run.py` 相同的固定镜像摘要，运行两种表布局和两种样本规模。浏览器测试仅使用同机 HTTPS、Node、运行器已有 Chrome 和 `test/packaging/browser/package-lock.json` 中锁定的 Playwright（Apache-2.0）。CI 记录浏览器版本。浏览器由运行环境提供，版本可能变化。依赖在临时目录安装，禁用安装脚本和可选包，测试依赖不进入运行镜像。本机复测可使用下列命令，另行设置 `CHROMIUM_PATH` 指向已核实的本机浏览器。
+
+```sh
+tools=$(mktemp -d)
+cp test/packaging/browser/package*.json "$tools/"
+npm ci --prefix "$tools" --ignore-scripts --omit=optional --no-audit --no-fund
+NODE_PATH="$tools/node_modules" go test -mod=readonly -count=1 -tags=browser -timeout=2m ./test/console
+```

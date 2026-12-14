@@ -1,4 +1,10 @@
 SHELL := /bin/sh
+
+ifneq ($(filter candidate oci linux source-security security sbom sign-archives verify-signature,$(MAKECMDGOALS)),)
+ifneq ($(findstring i,$(filter-out --%,$(MFLAGS))),)
+$(error release targets reject --ignore-errors)
+endif
+endif
 BIN_DIR := bin
 PROTOC_GEN_GO := $(BIN_DIR)/protoc-gen-go
 PROTOC_GEN_GO_GRPC := $(BIN_DIR)/protoc-gen-go-grpc
@@ -83,6 +89,7 @@ oci: linux
 acceptance-tests:
 	@python3 -m unittest discover -s test/ha
 	@python3 -m unittest discover -s test/packaging
+	@python3 -m unittest discover -s deploy/fdb
 
 soak:
 	@go run ./test/scale -iterations 20 -soak 24h -max-rss-bytes 4294967296 -max-goroutine-growth 0

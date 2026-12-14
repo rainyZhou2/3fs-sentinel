@@ -248,7 +248,7 @@ func (o options) poll(ctx context.Context, client *http.Client, endpoint, token 
 		s.Status, s.Fatal = "contradictory_capture", true
 		return s
 	}
-	s.Observed = &m.SourceStart
+	s.Observed, s.Created = &m.SourceStart, &m.CreatedAt
 	current, leaderOK := headerBool(h, "X-3fsrf-Leader")
 	stale, staleOK := headerBool(h, "X-3fsrf-Stale")
 	age, err := strconv.ParseInt(h.Get("X-3fsrf-Age-Seconds"), 10, 64)

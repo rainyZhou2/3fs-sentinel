@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -28,7 +29,7 @@ import (
 )
 
 func TestHelmEffectivePermissions(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	helm := os.Getenv("HELM")
 	if helm == "" {
@@ -102,11 +103,11 @@ func TestHelmEffectivePermissions(t *testing.T) {
 	if err := clientcmd.WriteToFile(kube, file); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"lab", "permissions", "--kubeconfig", file, "--namespace", "default", "--service-account", "primary-3fsrf", "--secret", "gateway-ca", "--configmap", "counters-config"}
+	args := []string{"lab", "permissions", "--kubeconfig", file, "--namespace", "default", "--service-account", "primary-3fsrf", "--rbac", writePlan(t, string(manifests))}
 	check := func(passed bool) {
 		t.Helper()
 		var last string
-		err := wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, 20*time.Second, true, func(ctx context.Context) (bool, error) {
+		err := wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, 40*time.Second, true, func(ctx context.Context) (bool, error) {
 			cmd := NewRootCommand()
 			cmd.SetArgs(args)
 			var buf bytes.Buffer
@@ -115,6 +116,7 @@ func TestHelmEffectivePermissions(t *testing.T) {
 			last = buf.String()
 			var v struct {
 				Passed bool
+				RBAC   rbacAudit
 				Checks []struct {
 					Resource, Verb   string
 					Actual, Expected bool
@@ -127,6 +129,7 @@ func TestHelmEffectivePermissions(t *testing.T) {
 				return false, fmt.Errorf("permission matrix incomplete")
 			}
 			if v.Passed != passed {
+				t.Logf("unexpected RBAC rules: missing=%v unexpected=%v", v.RBAC.Missing, v.RBAC.Unexpected)
 				return false, nil
 			}
 			if passed {
@@ -144,6 +147,11 @@ func TestHelmEffectivePermissions(t *testing.T) {
 		}
 	}
 	check(true)
+	partial := append(slices.Clone(args[:len(args)-2]), "--secret", "gateway-ca", "--configmap", "counters-config")
+	var report permissionReport
+	if err := json.Unmarshal(runCLI(t, 10, partial...), &report); err != nil || report.Passed || len(report.RBAC.Unexpected) != 4 || !slices.Contains(report.RBAC.Unexpected, "|secrets|get|metadata-status") {
+		t.Fatal("partial named reads accepted", report.RBAC, err)
+	}
 	role.Rules = append(role.Rules, rbac.PolicyRule{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"list"}})
 	if err := c.Update(ctx, role); err != nil {
 		t.Fatal(err)

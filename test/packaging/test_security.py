@@ -65,3 +65,40 @@ class TestSecurity(unittest.TestCase):
             private.chmod(0o640)
             with self.assertRaises(ValueError):
                 security.sign([body], root/"other", private, public)
+
+    def test_verified_release_layouts(self):
+        import os
+        for programs, versioned in ((3, False), (4, False), (4, True)):
+            with self.subTest(programs=programs, versioned=versioned), tempfile.TemporaryDirectory() as tmp:
+                previous = os.getcwd()
+                try:
+                    os.chdir(tmp)
+                    private, public = Path("key"), Path("pub")
+                    subprocess.run(["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt",
+                                    "ec_paramgen_curve:P-256", "-out", private], check=True, timeout=10)
+                    private.chmod(0o600)
+                    subprocess.run(["openssl", "pkey", "-in", private, "-pubout", "-out", public], check=True, timeout=10)
+                    output = Path("dist/signed")
+                    files = security.payload(output, security.PROGRAMS[:programs])
+                    self.assertEqual(len(files), 13+2*programs)
+                    for f in files:
+                        f.parent.mkdir(parents=True, exist_ok=True)
+                        f.write_text("content-"+f.name)
+                    if versioned:
+                        files.append(output/"layout")
+                        files[-1].write_text(security.LAYOUT)
+                    security.sign(files, output/"SHA256SUMS", private, public)
+                    security.verify_release(output, public)
+                    extra = Path("dist/linux-arm64/extra")
+                    extra.write_text("extra")
+                    with self.assertRaises(ValueError):
+                        security.verify_release(output, public)
+                    extra.unlink()
+                    files[0].write_text("tampered")
+                    with self.assertRaises(ValueError):
+                        security.verify_release(output, public)
+                    files[0].unlink()
+                    with self.assertRaises(ValueError):
+                        security.verify_release(output, public)
+                finally:
+                    os.chdir(previous)

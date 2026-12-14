@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import uuid
 
-from security import ARCHES, run
+from security import ARCHES, build_env, payload, require_tree, run
 from verify_oci import sha256
 
 
@@ -54,12 +54,14 @@ def main():
         stage = Path(directory)
         names = sources()
         pinned = snapshot(root, names, stage)
-        env = dict(os.environ, GOWORK="off", PYTHONDONTWRITEBYTECODE="1")
+        env = build_env()
         for args in [("oci", "ARCH="+arch) for arch in ARCHES] + [("security",)]:
             subprocess.run(["make", *args], cwd=stage, env=env, stdin=subprocess.DEVNULL, check=True, timeout=1800)
         if snapshot(stage, names) != pinned or snapshot(root, sources()) != pinned:
             raise ValueError("source changed, rebuild the candidate")
         result = stage/"dist"
+        expected = payload(result/"security", dist=result)
+        require_tree(result, expected)
         (result/"SOURCE").write_bytes(pinned)
         sums = []
         for path in sorted(result.rglob("*")):
@@ -69,6 +71,7 @@ def main():
                 with path.open("rb") as stream:
                     sums.append(f"{sha256(stream).hex()}  {path.relative_to(result)}\n")
         (result/"SHA256SUMS").write_text("".join(sums))
+        require_tree(result, [*expected, result/"SOURCE", result/"SHA256SUMS"])
         result.rename(output)
     print(f"Local unsigned candidate {output} (source sha256:{hashlib.sha256(pinned).hexdigest()})")
 

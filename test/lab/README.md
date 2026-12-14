@@ -124,16 +124,9 @@ bin/3fsrctl lab verify --input "$DURING" --release "$RELEASE" \
 
 只在本地检查时可用 `--allow-buffered-probe` 接受缓冲读。现场应核对实际挂载与集群身份，使用 Linux FUSE direct 模式。离线校验仍检查当前新鲜度，但不确认快照是否为线上最新版本。报告依赖受信采集源，不能独立证明硬件存在或授予执行许可。
 
-权限检查须由独立审计身份运行。只使用可信 kubeconfig，需要读取指定 ServiceAccount 和创建 SubjectAccessReview 的权限。Controller 无需这两项权限。核对当前上下文，替换下面的命名空间、账户及全部具名读取项。
+权限检查使用[独立审计流程](permissions.md)。审计身份需读取指定的 ServiceAccount、命名空间 Role 和关联的 ClusterRole，列举所有 RoleBinding、ClusterRoleBinding，并可创建 SubjectAccessReview。不要为 Controller 增设这些权限。按实际版本和 values 渲染 Role 与绑定，使用受信的 kubeconfig 传入 `--rbac` 核对完整集合。遗漏具名资源、额外绑定、盘点期间发生修订变化或权限不足均不能通过。报告中的 `unverified` 需由现场另行核验。
 
-```sh
-bin/3fsrctl lab permissions --kubeconfig "$AUDITOR_KUBECONFIG" \
-  --namespace reliability --service-account lab-3fsrf \
-  --secret gateway-ca --secret gateway-client --secret counters-read \
-  --secret metadata-status --secret lab-telemetry --configmap counters-config
-```
-
-命令检查账户 UID、CR 读取和状态写入、选主、事件、具名读取及跨命名空间、工作负载、凭据、节点与 RBAC 写入等拒绝项。它不读取 Secret 内容，不执行被检查的动作。账户更换、评估异常或超时均不通过。命令以代表性资源、名称和命名空间采样，无法穷尽其他具名授权。生产验收还应逐项复核 RoleBinding、ClusterRoleBinding、聚合权限、准入、外部服务 ACL 和实际网络隔离。
+可选的 FoundationDB 依赖见[离线组装与预检](../../deploy/fdb/README.md)。基础镜像不会自动安装 fdbcli。
 
 ## v2 演练闭环
 
