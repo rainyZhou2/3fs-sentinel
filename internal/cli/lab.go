@@ -118,6 +118,6 @@ func labCommand() *cobra.Command {
 	}}
 	measure.Flags().StringVar(&trace, "trace", "", "versioned recovery completion JSON")
 	_ = measure.MarkFlagRequired("trace")
-	root.AddCommand(compare, measure)
+	root.AddCommand(compare, measure, permissionsCommand())
 	return root
 }
