@@ -26,7 +26,7 @@ func exit(code int, err error) error {
 
 func NewRootCommand() *cobra.Command {
 	root := &cobra.Command{Use: "3fsrctl", Short: "3FS reliability snapshot analysis and replay", SilenceUsage: true, SilenceErrors: true}
-	root.AddCommand(snapshotCommand(), chainCommand(), blastRadiusCommand(), redirectionCommand(), recoveryCommand(), planCommand(), optimizeTableCommand(), timelineCommand())
+	root.AddCommand(labCommand(), doctorCommand(), snapshotCommand(), chainCommand(), blastRadiusCommand(), redirectionCommand(), recoveryCommand(), planCommand(), optimizeTableCommand(), timelineCommand())
 	return root
 }
 func Main() int {

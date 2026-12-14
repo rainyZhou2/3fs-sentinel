@@ -31,3 +31,8 @@ reject --set-string image.digest=latest
 reject --set 'rbac.secretNames[0]=*'
 reject --set api.tokenSecret=
 reject --set 'rbac.secretNames[0]=api-token'
+lab=$(render -f "$chart/../../../test/lab/values.yaml")
+for marker in '--enable-export' '/usr/bin/fdbcli' 'lab-evidence' 'lab-telemetry' 'counters-config'; do
+  printf '%s\n' "$lab" | grep -Fq -- "$marker"
+done
+if printf '%s\n' "$lab" | grep -Eq 'kind: MutatingWebhookConfiguration|--approval-key-file'; then exit 1; fi

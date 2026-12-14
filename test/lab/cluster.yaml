@@ -1,0 +1,25 @@
+apiVersion: storage.3fsrf.io/v1alpha1
+kind: StorageCluster
+metadata:
+  name: lab
+spec:
+  clusterID: lab
+  observation:
+    interval: 2m
+    maxSnapshotAge: 5m
+  gateways:
+    - name: primary
+      endpoint: mgmt-a.invalid:9443
+      serverName: mgmt-a.invalid
+      caSecretRef: {name: gateway-ca}
+      clientCertificateSecretRef: {name: gateway-client}
+    - name: secondary
+      endpoint: mgmt-b.invalid:9443
+      serverName: mgmt-b.invalid
+      caSecretRef: {name: gateway-ca}
+      clientCertificateSecretRef: {name: gateway-client}
+  clickHouse:
+    dsnSecretRef: {name: counters-read}
+    configMapRef: {name: counters-config}
+  foundationDBSecretRef: {name: metadata-status}
+  telemetrySecretRef: {name: lab-telemetry}

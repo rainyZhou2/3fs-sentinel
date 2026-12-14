@@ -1,0 +1,23 @@
+apiVersion: storage.3fsrf.io/v1alpha1
+kind: StorageReliabilityPolicy
+metadata:
+  name: lab-recommend
+spec:
+  clusterRef: lab
+  mode: recommend
+  failureDomains:
+    requiredChainSpread: node
+    preferredChainSpread: rack
+  guardrails:
+    minServingTargetsPerChain: 2
+    maxAffectedChainRatio: 0.1
+    maxProjectedTargetUtilization: 0.8
+    maxConcurrentRecoveries: 4
+    snapshotMaxAge: 5m
+    requireApproval: true
+    allowedActions: [Recommend]
+  traffic:
+    baselineWindow: 30m
+    redistributionModels: [uniform, proportional]
+  recovery:
+    reserveProductionBandwidthPercent: 50

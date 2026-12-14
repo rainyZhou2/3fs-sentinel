@@ -1,0 +1,13 @@
+replicas: 2
+storage:
+  existingClaim: lab-evidence
+api:
+  tokenSecret: lab-api-token
+  tlsSecret: lab-api-cert
+  enableExport: true
+approval:
+  enabled: false
+rbac:
+  secretNames: [gateway-ca, gateway-client, counters-read, metadata-status, lab-telemetry]
+  configMapNames: [counters-config]
+fdbcli: /usr/bin/fdbcli
