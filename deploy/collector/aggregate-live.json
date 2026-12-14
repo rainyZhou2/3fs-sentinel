@@ -8,7 +8,7 @@
     "keyFile": "/etc/3fsrf/collector/telemetry.key"
   },
   "allowedClientCN": "controller",
-  "intervalSeconds": 30,
+  "intervalSeconds": 10,
   "timeoutSeconds": 45,
   "maxAgeSeconds": 120,
   "aggregate": {

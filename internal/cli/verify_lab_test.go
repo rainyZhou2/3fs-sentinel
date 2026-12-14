@@ -31,7 +31,8 @@ func fieldSnapshot(t *testing.T, at time.Time) *model.ClusterSnapshot {
 		tel.Devices = append(tel.Devices, telemetry.Device{ID: id, NodeID: id, Observed: &s.ObservedAt, Kind: "NVMe", Healthy: &healthy, Throughput: &rate}, telemetry.Device{ID: "port" + id, NodeID: id, Observed: &s.ObservedAt, Kind: "RDMA", Healthy: &healthy, Throughput: &rate, Errors: &zero})
 		m := &s.Metrics[i]
 		m.ChainID = s.Chains[0].ID
-		m.QueryID = "target-io-v1"
+		m.QueryID = model.TargetIOQuery
+		m.Quality.RawReference = "sha256:" + strings.Repeat("c", 64)
 		m.SchemaVersion = "3fs-counters-v1"
 		m.Aggregation = "counter_delta_per_second_sum"
 		m.Quality.Source = "clickhouse"

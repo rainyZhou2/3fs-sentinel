@@ -23,16 +23,19 @@ type publication struct {
 	probe        *telemetry.ReadProbe
 	probeErr     error
 	expires      time.Time
+	windowEnd    time.Time
 	windowUntil  time.Time
 }
 
 type observations struct {
-	file     []byte
-	gaps     []telemetry.NodeGap
-	remote   *recoveryFeed
-	probe    *telemetry.ReadProbe
-	probeErr error
-	expires  time.Time
+	file        []byte
+	gaps        []telemetry.NodeGap
+	remote      *recoveryFeed
+	probe       *telemetry.ReadProbe
+	probeErr    error
+	expires     time.Time
+	windowEnd   time.Time
+	windowUntil time.Time
 }
 
 type recoveryFeed struct {
@@ -90,7 +93,7 @@ func (h *progressHistory) combine(cluster string, a model.Fragment, nodes []node
 	if !a.Complete || a.Capabilities.TopologyFingerprint == "" || !fresh(a.ObservedAt, now, maxAge) {
 		return publication{}, errors.New("incomplete or stale gateway capture")
 	}
-	result := publication{oldest: a.ObservedAt, probe: in.probe, probeErr: in.probeErr, expires: in.expires}
+	result := publication{oldest: a.ObservedAt, probe: in.probe, probeErr: in.probeErr, expires: in.expires, windowEnd: in.windowEnd, windowUntil: in.windowUntil}
 	v := telemetry.Report{Version: "v1", Cluster: cluster, TopologyFingerprint: a.Capabilities.TopologyFingerprint}
 	storage := map[string]bool{}
 	for _, n := range a.Nodes {

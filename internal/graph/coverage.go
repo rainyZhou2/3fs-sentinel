@@ -20,7 +20,7 @@ func (g *Graph) ClickHousePositions(ctx context.Context, p model.Policy) (int, e
 				continue
 			}
 			m, ok := g.MetricsForChainTarget(c.ID, id)
-			if ok && m.ChainID == c.ID && m.SchemaVersion == "3fs-counters-v1" && m.QueryID == "target-io-v1" && m.Quality.Source == "clickhouse" && m.Aggregation == "counter_delta_per_second_sum" && m.UsableAt(g.snapshot.CreatedAt, p) {
+			if ok && m.ChainID == c.ID && m.ClickHouseCounter() && m.UsableAt(g.snapshot.CreatedAt, p) {
 				count++
 			}
 		}

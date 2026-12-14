@@ -19,3 +19,20 @@ func TestLiveTelemetry(t *testing.T) {
 		}
 	}
 }
+
+func TestDeadlineCheckedAfterReadingTelemetry(t *testing.T) {
+	end := time.Unix(1800000000, 0).UTC()
+	data := `{"version":"v1","clusterId":"lab","observedAt":"2027-01-15T08:00:00Z","metrics":[{"targetId":"101","windowStart":"2027-01-15T07:30:00Z","windowEnd":"2027-01-15T08:00:00Z","aggregation":"counter_delta_per_second_sum","schemaVersion":"3fs-counters-v1","safeReadBps":1,"quality":{"observedAt":"2027-01-15T08:00:00Z","staleAfter":"2027-01-15T08:01:00Z","complete":true}}]}`
+	if f, err := decode(strings.NewReader(data), "lab", end.Add(59*time.Second)); err != nil || !f.Complete {
+		t.Fatal(err, f)
+	}
+	r := strings.NewReader(data)
+	if f, err := decodeWithClock(r, "lab", func() time.Time {
+		if r.Len() != 0 {
+			t.Fatal("read clock before complete response")
+		}
+		return end.Add(time.Minute)
+	}); err == nil || f.Complete {
+		t.Fatal("expired in transit", f)
+	}
+}

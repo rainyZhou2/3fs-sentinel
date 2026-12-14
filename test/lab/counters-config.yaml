@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: counters-config
+data:
+  config.json: |
+    {
+      "readMetric": "reads",
+      "writeMetric": "writes",
+      "targetAliases": {"tag-0":"101","tag-1":"102"},
+      "tagChains": {"tag-0":"9","tag-1":"9"},
+      "expectedInstanceHashes": {
+        "tag-0": ["b1b045f84794a7081f91052c68744c717b27018bf07bbce32fc1f4eb1e58aa91"],
+        "tag-1": ["b1b045f84794a7081f91052c68744c717b27018bf07bbce32fc1f4eb1e58aa91"]
+      },
+      "window": 1800000000000,
+      "maxGap": 60000000000,
+      "maxRows": 1000000,
+      "timeout": 20000000000
+    }

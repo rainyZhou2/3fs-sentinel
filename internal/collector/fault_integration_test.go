@@ -143,8 +143,8 @@ func TestStoppedNodeEvidence(t *testing.T) {
 		for _, target := range []string{"101", "102", "103"} {
 			row := model.TargetMetrics{TargetID: target, WindowStart: now.Add(-p.BaselineWindow), WindowEnd: now, SchemaVersion: "3fs-counters-v1", Aggregation: "counter_delta_per_second_sum"}
 			m := row
-			m.ChainID, m.QueryID = "9", "target-io-v1"
-			m.Quality = model.DataQuality{Source: ch.Source, ObservedAt: now, Complete: true}
+			m.ChainID, m.QueryID = "9", model.TargetIOQuery
+			m.Quality = model.DataQuality{Source: ch.Source, ObservedAt: now, Complete: true, RawReference: "sha256:" + strings.Repeat("c", 64)}
 			m.ReadBPS, m.WriteBPS = &read, &zero
 			if target == "102" && state == "OFFLINE" {
 				m.ReadBPS, m.WriteBPS = nil, nil

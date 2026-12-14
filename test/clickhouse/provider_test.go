@@ -4,12 +4,14 @@ package clickhouse_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -54,15 +56,27 @@ func collect(t *testing.T, cfg ch.Config) (model.Fragment, error) {
 	return (ch.Provider{Config: cfg, Now: end}).Collect(ctx, model.CollectInput{ClusterID: "isolated"})
 }
 
+func instances(ids ...string) []string {
+	keys := make([]string, len(ids))
+	for i, id := range ids {
+		digest := sha256.Sum256([]byte(`["","` + id + `","","","","","",""]`))
+		keys[i] = hex.EncodeToString(digest[:])
+	}
+	slices.Sort(keys)
+	return keys
+}
+
 func inventory(t *testing.T, sharded bool, tagCount int) ch.Config {
 	t.Helper()
 	value := ch.FileConfig{
 		ReadMetric: "reads", WriteMetric: "writes", MaxConcurrent: 3, Timeout: 20 * time.Second,
 		Window: time.Minute, MaxGap: 10 * time.Second,
-		TargetAliases: make(map[string]string, tagCount), TagChains: make(map[string]string, tagCount),
+		ExpectedInstanceHashes: make(map[string][]string, tagCount), TargetAliases: make(map[string]string, tagCount), TagChains: make(map[string]string, tagCount),
 	}
+	expected := instances("one")
 	for i := range tagCount {
 		id := strconv.Itoa(i)
+		value.ExpectedInstanceHashes["tag-"+id] = expected
 		value.TargetAliases["tag-"+id] = "disk-" + strconv.Itoa(i%12288)
 		value.TagChains["tag-"+id] = "chain-" + strconv.Itoa(i/3)
 	}
@@ -79,7 +93,7 @@ func inventory(t *testing.T, sharded bool, tagCount int) ch.Config {
 	if sharded && os.Getenv("RF_COUNTERS_LAYOUT") == ch.QueryUpstream {
 		value.QueryMode = ch.QueryUpstream
 		value.MaxReadRows = value.MaxTotalRows
-		value.MaxTotalRows = uint64(tagCount) * uint64(value.Window/value.MaxGap) * 2
+		value.MaxTotalRows = uint64(tagCount) * uint64(value.Window/value.MaxGap+1) * 2
 	}
 	raw, err := json.Marshal(value)
 	if err != nil {
@@ -127,7 +141,7 @@ func verifyPositions(t *testing.T, tagCount int) {
 		key := position{row.ChainID, row.TargetID}
 		n, ok := expected[key]
 		read := float64(n%7 + 1)
-		if !ok || !row.Quality.Complete || row.ReadBPS == nil || row.WriteBPS == nil || *row.ReadBPS != read || *row.WriteBPS != 2*read || !row.WindowStart.Equal(end().Add(-cfg.Window)) || !row.WindowEnd.Equal(end()) {
+		if !ok || !row.ClickHouseCounter() || !row.Quality.Complete || row.ReadBPS == nil || row.WriteBPS == nil || *row.ReadBPS != read || *row.WriteBPS != 2*read || !row.WindowStart.Equal(end().Add(-cfg.Window)) || !row.WindowEnd.Equal(end()) {
 			t.Fatalf("unexpected counter rate or binding %v", row)
 		}
 		delete(expected, key)
@@ -157,7 +171,16 @@ func TestLiveGaps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.TargetAliases["lost-instance-write"] = "lost-instance-write"
+	for _, tag := range []string{"lost-instance-write", "lost-instance", "missing-first", "missing-last", "burst"} {
+		cfg.TargetAliases[tag] = tag
+	}
+	cfg.ExpectedInstanceHashes = make(map[string][]string)
+	for tag := range cfg.TargetAliases {
+		cfg.ExpectedInstanceHashes[tag] = instances("one")
+	}
+	for _, tag := range []string{"instance-a", "lost-instance-write", "lost-instance"} {
+		cfg.ExpectedInstanceHashes[tag] = instances("one", "two")
+	}
 	if os.Getenv("RF_COUNTERS_LAYOUT") == ch.QueryUpstream {
 		cfg.QueryMode, cfg.MaxRows, cfg.MaxTotalRows = ch.QueryUpstream, 0, 1_000_000
 	}
@@ -165,13 +188,13 @@ func TestLiveGaps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Complete || len(got.Metrics) != 9 || len(got.Missing) != 10 || len(got.Paths) != 1 || got.Paths[0].State != "Degraded" {
+	if got.Complete || len(got.Metrics) != 13 || len(got.Missing) != 16 || len(got.Paths) != 1 || got.Paths[0].State != "Degraded" {
 		t.Fatalf("unexpected partial result: metrics=%d missing=%d", len(got.Metrics), len(got.Missing))
 	}
 	expected := map[string]bool{
-		"gap": true, "duplicate": true, "reset": true, "absent": true, "missing-write": true, "lost-instance-write": true,
+		"gap": true, "duplicate": true, "reset": true, "absent": true, "missing-write": true, "lost-instance-write": true, "lost-instance": true, "missing-first": true, "missing-last": true,
 	}
-	gaps := make(map[[2]string]bool, 10)
+	gaps := make(map[[2]string]bool, 16)
 	for target := range expected {
 		gaps[[2]string{target, "writes"}] = true
 		if target != "missing-write" && target != "lost-instance-write" {
@@ -188,7 +211,7 @@ func TestLiveGaps(t *testing.T) {
 	if len(gaps) != 0 {
 		t.Fatal("unreported missing streams", gaps)
 	}
-	valid := map[string]float64{"zero": 0, "quoted": 1, "sum": 3}
+	valid := map[string]float64{"zero": 0, "quoted": 1, "sum": 3, "burst": 30}
 	for _, row := range got.Metrics {
 		if rate, ok := valid[row.TargetID]; ok {
 			if !row.Quality.Complete || row.ReadBPS == nil || row.WriteBPS == nil || *row.ReadBPS != rate || *row.WriteBPS != 2*rate {

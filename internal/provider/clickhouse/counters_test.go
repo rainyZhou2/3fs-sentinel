@@ -1,6 +1,7 @@
 package clickhouse
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"maps"
 	"slices"
@@ -10,6 +11,15 @@ import (
 
 	"github.com/3fsrf/3fs-reliability-fabric/internal/model"
 )
+
+func hashes(instances ...string) []string {
+	result := make([]string, len(instances))
+	for i, instance := range instances {
+		result[i] = fmt.Sprintf("%x", sha256.Sum256([]byte(instance)))
+	}
+	slices.Sort(result)
+	return result
+}
 
 func counterResult(t *testing.T, a *counters) model.Fragment {
 	t.Helper()
@@ -25,7 +35,7 @@ func TestCounterAggregation(t *testing.T) {
 	start := time.Unix(0, 0)
 	for _, mode := range []string{"good", "reset", "partial", "gap", "empty", "stale", "duplicate"} {
 		t.Run(mode, func(t *testing.T) {
-			cfg := Config{ReadMetric: "r", WriteMetric: "w", TargetAliases: map[string]string{"tag": "1"}, MaxGap: 10 * time.Second}
+			cfg := Config{ReadMetric: "r", WriteMetric: "w", TargetAliases: map[string]string{"tag": "1"}, ExpectedInstanceHashes: map[string][]string{"tag": hashes("a", "b")}, MaxGap: 10 * time.Second}
 			a := newCounters(cfg, start, start.Add(time.Minute))
 			for _, instance := range []string{"a", "b"} {
 				for _, m := range []string{"r", "w"} {
@@ -62,7 +72,7 @@ func TestCounterAggregation(t *testing.T) {
 
 func TestCounterRequiresBothDirectionsForEachInstance(t *testing.T) {
 	start := time.Unix(0, 0)
-	cfg := Config{ReadMetric: "r", WriteMetric: "w", TargetAliases: map[string]string{"tag": "1"}, MaxGap: 10 * time.Second}
+	cfg := Config{ReadMetric: "r", WriteMetric: "w", TargetAliases: map[string]string{"tag": "1"}, ExpectedInstanceHashes: map[string][]string{"tag": hashes("a", "b")}, MaxGap: 10 * time.Second}
 	for _, missing := range []string{"r", "w"} {
 		a := newCounters(cfg, start, start.Add(20*time.Second))
 		for _, instance := range []string{"a", "b"} {
@@ -73,6 +83,7 @@ func TestCounterRequiresBothDirectionsForEachInstance(t *testing.T) {
 				key := seriesKey{"tag", instance, metric}
 				a.add(key, start, 0)
 				a.add(key, start.Add(10*time.Second), 20)
+				a.add(key, start.Add(20*time.Second), 40)
 			}
 		}
 		f := counterResult(t, a)
@@ -85,7 +96,7 @@ func TestCounterRequiresBothDirectionsForEachInstance(t *testing.T) {
 
 func TestMissingTagEvidenceRequiresNoSamples(t *testing.T) {
 	start := time.Unix(0, 0)
-	cfg := Config{ReadMetric: "r", WriteMetric: "w", TargetAliases: map[string]string{"empty": "1", "invalid": "2"}, MaxGap: 10 * time.Second}
+	cfg := Config{ReadMetric: "r", WriteMetric: "w", TargetAliases: map[string]string{"empty": "1", "invalid": "2"}, ExpectedInstanceHashes: map[string][]string{"empty": hashes("x"), "invalid": hashes("x")}, MaxGap: 10 * time.Second}
 	a := newCounters(cfg, start, start.Add(time.Minute))
 	a.add(seriesKey{"invalid", "x", "r"}, start, -1)
 	f := counterResult(t, a)
@@ -105,6 +116,7 @@ func TestSharedTargetTagScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := time.Unix(0, 0)
+	cfg.ExpectedInstanceHashes = map[string][]string{"a": hashes("x"), "b": hashes("x"), "all": hashes("x"), "c": hashes("x")}
 	a := newCounters(cfg, start, start.Add(time.Minute))
 	for tag, delta := range map[string]int64{"a": 10, "b": 20, "c": 3, "all": 33} {
 		for _, m := range []string{"r", "w"} {
@@ -142,7 +154,7 @@ func TestQueryBudgetAndBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	q, args := batches[0].sql, batches[0].args
-	for _, want := range []string{"tag IN (?)", "LIMIT 33", "max_execution_time=3", "max_rows_to_read=32", "max_bytes_to_read=", "max_result_bytes=", "readonly=1"} {
+	for _, want := range []string{"TIMESTAMP >= ? AND TIMESTAMP <= ?", "tag IN (?)", "LIMIT 33", "max_execution_time=3", "max_rows_to_read=32", "max_bytes_to_read=", "max_result_bytes=", "readonly=1"} {
 		if !strings.Contains(q, want) {
 			t.Error(want)
 		}

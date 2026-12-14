@@ -79,7 +79,7 @@ def exercise(docker, cid, binary, full, layout):
           AND position(query,'FROM 3fs.counters') > 0;
         """)
     queries, rows, scanned, peak, size = map(int, counts.split("\t"))
-    expected = (1 if layout == "upstream" else (147 if full else 11), 18_000_000 if full else 245_772)
+    expected = (1 if layout == "upstream" else (147 if full else 11), 18_600_000 if full else 286_734)
     if (queries, rows) != expected:
         raise RuntimeError("unexpected server query and row counts: " + counts)
     if not rows <= scanned <= row_budget or peak > row_budget // queries or not 0 < size <= 16 << 30:
@@ -97,7 +97,7 @@ def terminate(_sig, _frame):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--full", action="store_true", help="measure 300,000 positions and 18 million rows")
+    parser.add_argument("--full", action="store_true", help="measure 300,000 positions and 18.6 million rows")
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, terminate)
     docker = local_docker()

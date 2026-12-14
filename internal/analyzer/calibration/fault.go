@@ -119,11 +119,11 @@ func faultGaps(post *graph.Graph, p model.Policy, event time.Time, lost map[stri
 		if !lost[m.TargetID] {
 			continue
 		}
-		if !reference.Aligned(m) {
+		if !reference.SameCounterWindow(m) {
 			return nil, "misaligned failed-target window"
 		}
 		if !m.Quality.Complete {
-			if !noCounters[m.TargetID] || m.ChainID == "" || m.Quality.Source != "clickhouse" || m.QueryID != "target-io-v1" ||
+			if !noCounters[m.TargetID] || m.ChainID == "" || !m.ClickHouseCounter() ||
 				!m.Quality.ObservedAt.Equal(m.WindowEnd) || m.ReadBPS != nil || m.WriteBPS != nil {
 				return nil, "unconfirmed failed-target counter gap"
 			}

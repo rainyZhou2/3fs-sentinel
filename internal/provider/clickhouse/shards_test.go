@@ -49,7 +49,7 @@ func TestFullQueryBudgets(t *testing.T) {
 	var rows, readBytes, resultBytes uint64
 	count := 0
 	for _, q := range qs {
-		if q.rows < 60*uint64(len(q.tags)) || q.rows > 1000000 || q.readBytes > 512<<20 || q.resultBytes > 128<<20 || strings.Contains(q.sql, "tag-") {
+		if q.rows < 62*uint64(len(q.tags)) || q.rows > 1000000 || q.readBytes > 512<<20 || q.resultBytes > 128<<20 || strings.Contains(q.sql, "tag-") {
 			t.Fatal(q.rows)
 		}
 		for _, tag := range q.tags {
@@ -112,7 +112,7 @@ func TestUpstreamUsesOneBoundSelectionAndIndependentBudgets(t *testing.T) {
 			t.Fatal("expected one upstream query", len(qs))
 		}
 		sql := qs[0].sql
-		for _, want := range []string{"tag IN (SELECT", "ORDER BY metricName, host, pod, instance, TIMESTAMP", "max_rows_to_read=32000000", "max_result_rows=24000000", "max_memory_usage=", "max_bytes_to_read=", "max_result_bytes=", "set_overflow_mode='throw'", "readonly=1"} {
+		for _, want := range []string{"TIMESTAMP >= ? AND TIMESTAMP <= ?", "tag IN (SELECT", "ORDER BY metricName, host, pod, instance, TIMESTAMP", "max_rows_to_read=32000000", "max_result_rows=24000000", "max_memory_usage=", "max_bytes_to_read=", "max_result_bytes=", "set_overflow_mode='throw'", "readonly=1"} {
 			if !strings.Contains(sql, want) {
 				t.Errorf("missing %s in %s", want, sql)
 			}

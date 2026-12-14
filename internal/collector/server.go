@@ -109,8 +109,8 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if !result.expires.IsZero() {
 				gauges += fmt.Sprintf("threefsrf_collector_budget_expiry_timestamp_seconds %d\n", result.expires.Unix())
 			}
-			if !result.windowUntil.IsZero() {
-				gauges += fmt.Sprintf("threefsrf_collector_window_end_timestamp_seconds %d\n", result.oldest.Unix())
+			if !result.windowEnd.IsZero() {
+				gauges += fmt.Sprintf("threefsrf_collector_window_end_timestamp_seconds %d\n", result.windowEnd.Unix())
 			}
 			if s.path == "/v1/telemetry" {
 				gauges += fmt.Sprintf("threefsrf_collector_syncing_targets %d\n", result.syncing)

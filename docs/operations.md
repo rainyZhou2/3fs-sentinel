@@ -30,7 +30,7 @@
 
 | StorageCluster.spec 字段 | 输入与约束 |
 |---|---|
-| clickHouse | dsnSecretRef 下的 dsn 仅授予固定 counters 查询权限，要求部署方开启服务端身份验证和加密。configMapRef 的 config.json 包含 readMetric、writeMetric。内联 targetAliases 模式可用 targetChains 或 tagChains 映射位置，maxRows 上限 100 万。可改用 [tagShards](../test/evidence/README.md)，指定 maxTotalRows 总预算，最多 6,400 万行。仅按名称授权各个分片，先发布分片再切换根配置。实测按时间和 tag 裁剪能力、查询超时与分布式节点资源上限。window、timeout、maxGap 为纳秒整数。 |
+| clickHouse | dsnSecretRef 下的 dsn 仅授予固定 counters 查询权限，要求部署方开启服务端身份验证和加密。configMapRef 的 config.json 包含 readMetric、writeMetric。完整计量还需按 tag 绑定 [expectedInstanceHashes](../test/evidence/README.md#实例清单与兼容性)。内联 targetAliases 模式可用 targetChains 或 tagChains 映射位置，maxRows 上限 100 万。可改用 [tagShards](../test/evidence/README.md)，指定 maxTotalRows 总预算，最多 6,400 万行。仅按名称授权各个分片，先发布分片再切换根配置。实测按时间和 tag 裁剪能力、查询超时与分布式节点资源上限。window、timeout、maxGap 为纳秒整数。 |
 | foundationDBSecretRef | Secret 键 fdb.cluster，需定制镜像并设置 fdbcli 绝对路径。仅执行 status json。按 [FoundationDB 状态字段](https://apple.github.io/foundationdb/mr-status.html) 汇总可用性、健康、退化进程、版本和探测延迟。不能证明各 Meta 请求均成功。 |
 | topologyConfigMapRef | topology.json 使用 [hardware.Config](../internal/provider/hardware/provider.go)。拓扑仅补充机架、网络域、设备与额外证据，管理归属冲突时降级。observedAt 必须随真实观测刷新。 |
 | aiWorkloadConfigMapRef | workloads.json 为 [WorkloadRecord](../internal/model/types.go) 数组。只有经确认的表映射才能同时填写 chainTableId 和 mappingTrusted=true。 |
@@ -38,7 +38,7 @@
 
 遥测使用 [v1 JSON](../internal/provider/telemetry/telemetry.go)，响应上限 16 MiB。version 为 v1，clusterId 需匹配，observedAt 使用 RFC3339。nodes 记录 id、rack、networkDomain，targets 记录 id、nodeId、physicalDevice。devices 记录 id、kind、healthy 与可选的磨损百分数、延迟毫秒、每秒字节数、重传率、错误率、拥塞比例。kind 限 NVMe 或 RDMA。只有显式确认 dataPathHealthy 时才可将数据路径判为健康。可附加 failureDomains、metrics、recoveries、workloads。不要上传凭证、业务路径、训练数据或原始客户端标签。新聚合采集器携带 topologyFingerprint，合并时必须与当前管理快照一致。若不一致，整份遥测丢弃并标记快照降级。旧版第三方 v1 输入可不携带此字段。训练指标仍需另行接入。
 
-速率单位为 B/s。ClickHouse 窗口终点按 UTC 向下对齐到 min(1 分钟, maxGap)，起点为终点减 window。补充容量或背景流量时使用完全相同的窗口、Target、Chain、aggregation=counter_delta_per_second_sum 和 schemaVersion=3fs-counters-v1。不同统计口径不可合并，缺失不填零。没有完整来源时仍可查询部分证据，模拟不得据此宣称可行。超出并发恢复预算时保留降级快照。
+速率单位为 B/s。ClickHouse 窗口终点按 UTC 向下对齐到 min(1 分钟, maxGap)，起点为终点减 window。固定查询要求每个预期实例的读写都具备两个端点，下一对齐时刻即失效。旧版 target-io-v1 只能保留作历史诊断。补充容量或背景流量时使用完全相同的窗口、Target、Chain、aggregation=counter_delta_per_second_sum 和 schemaVersion=3fs-counters-v1。不同统计口径不可合并，缺失不填零。没有完整来源时仍可查询部分证据，模拟不得据此宣称可行。超出并发恢复预算时保留降级快照。
 
 未设置 `spec.observation.policyRef` 时，观测使用默认策略，在线计划可另行绑定策略。设置后，Controller 检查同命名空间策略的 clusterRef、Ready、代次和有效摘要。采集后记录 `status.observationPolicyHash`。指定策略不可用时采集失败并退避。计划、在线 doctor 和 lab prepare 拒绝与已固定策略不一致的结果。更改策略后等候下一个成功采集周期。观测按规范化内容摘要判定等价，同名同内容重建策略不改变该摘要。计划另行绑定 UID 和代次，旧审批不能跨对象复用。离线快照仍需提供受控的策略副本。
 

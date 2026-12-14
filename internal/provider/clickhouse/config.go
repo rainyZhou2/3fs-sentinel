@@ -29,25 +29,27 @@ type shardRef struct {
 }
 
 type tagBinding struct {
-	Target string  `json:"targetId"`
-	Chain  *string `json:"chainId,omitempty"`
+	ExpectedInstanceHashes []string `json:"expectedInstanceHashes,omitempty"`
+	Target                 string   `json:"targetId"`
+	Chain                  *string  `json:"chainId,omitempty"`
 }
 
 type FileConfig struct {
-	QueryMode     string            `json:"queryMode,omitempty"`
-	MaxReadRows   uint64            `json:"maxReadRows,omitempty"`
-	TagShards     []shardRef        `json:"tagShards,omitempty"`
-	MaxTotalRows  uint64            `json:"maxTotalRows,omitempty"`
-	MaxGap        time.Duration     `json:"maxGap"`
-	ReadMetric    string            `json:"readMetric"`
-	WriteMetric   string            `json:"writeMetric"`
-	TargetAliases map[string]string `json:"targetAliases,omitempty"`
-	TagChains     map[string]string `json:"tagChains,omitempty"`
-	TargetChains  map[string]string `json:"targetChains,omitempty"`
-	Window        time.Duration     `json:"window"`
-	MaxRows       uint64            `json:"maxRows,omitempty"`
-	Timeout       time.Duration     `json:"timeout"`
-	MaxConcurrent int               `json:"maxConcurrent"`
+	ExpectedInstanceHashes map[string][]string `json:"expectedInstanceHashes,omitempty"`
+	QueryMode              string              `json:"queryMode,omitempty"`
+	MaxReadRows            uint64              `json:"maxReadRows,omitempty"`
+	TagShards              []shardRef          `json:"tagShards,omitempty"`
+	MaxTotalRows           uint64              `json:"maxTotalRows,omitempty"`
+	MaxGap                 time.Duration       `json:"maxGap"`
+	ReadMetric             string              `json:"readMetric"`
+	WriteMetric            string              `json:"writeMetric"`
+	TargetAliases          map[string]string   `json:"targetAliases,omitempty"`
+	TagChains              map[string]string   `json:"tagChains,omitempty"`
+	TargetChains           map[string]string   `json:"targetChains,omitempty"`
+	Window                 time.Duration       `json:"window"`
+	MaxRows                uint64              `json:"maxRows,omitempty"`
+	Timeout                time.Duration       `json:"timeout"`
+	MaxConcurrent          int                 `json:"maxConcurrent"`
 }
 
 func LoadConfig(data []byte, dsn string) (Config, error) {
@@ -65,7 +67,7 @@ func LoadConfigWithShards(ctx context.Context, data []byte, dsn string, read fun
 	if value.TagShards != nil || value.MaxTotalRows > 0 {
 		if read == nil || len(value.TagShards) == 0 || len(value.TagShards) > maxShards ||
 			value.MaxTotalRows == 0 || value.MaxTotalRows > maxCaptureRows || value.MaxRows != 0 ||
-			value.TargetAliases != nil || value.TargetChains != nil || value.TagChains != nil {
+			value.ExpectedInstanceHashes != nil || value.TargetAliases != nil || value.TargetChains != nil || value.TagChains != nil {
 			return Config{}, fmt.Errorf("expected tagShards and maxTotalRows without inline aliases or maxRows")
 		}
 		if err := value.resolve(ctx, read); err != nil {
@@ -90,7 +92,7 @@ func parseConfig(data []byte) (FileConfig, error) {
 
 func (value FileConfig) config(dsn string) Config {
 	return Config{
-		QueryMode: value.QueryMode, MaxReadRows: value.MaxReadRows,
+		ExpectedInstanceHashes: value.ExpectedInstanceHashes, QueryMode: value.QueryMode, MaxReadRows: value.MaxReadRows,
 		MaxGap: value.MaxGap, DSN: dsn, ReadMetric: value.ReadMetric, WriteMetric: value.WriteMetric,
 		TargetAliases: value.TargetAliases, TargetChains: value.TargetChains, TagChains: value.TagChains,
 		Window: value.Window, MaxRows: value.MaxRows, MaxTotalRows: value.MaxTotalRows,
@@ -132,6 +134,12 @@ func (f *FileConfig) resolve(ctx context.Context, read func(context.Context, str
 				return fmt.Errorf("repeated ClickHouse tag in shard %d", i)
 			}
 			f.TargetAliases[tag] = v.Target
+			if v.ExpectedInstanceHashes != nil {
+				if f.ExpectedInstanceHashes == nil {
+					f.ExpectedInstanceHashes = make(map[string][]string)
+				}
+				f.ExpectedInstanceHashes[tag] = v.ExpectedInstanceHashes
+			}
 			if v.Chain != nil {
 				f.TagChains[tag] = *v.Chain
 			}
@@ -175,7 +183,7 @@ func (c *Config) validateMapping() error {
 	if c.MaxRows == 0 && c.MaxTotalRows == 0 {
 		c.MaxRows = maxBatchRows
 	}
-	if c.Timeout < time.Second || c.Timeout > 2*time.Minute || c.Window < 4*time.Second || c.Window > 24*time.Hour || c.MaxGap < time.Second || c.MaxGap > c.Window/2 || c.MaxRows > maxBatchRows || c.MaxConcurrent < 0 || c.MaxConcurrent > 16 {
+	if c.Timeout < time.Second || c.Timeout > 2*time.Minute || c.Window%time.Second != 0 || c.Window < 4*time.Second || c.Window > 24*time.Hour || c.MaxGap < time.Second || c.MaxGap > c.Window/2 || c.MaxRows > maxBatchRows || c.MaxConcurrent < 0 || c.MaxConcurrent > 16 {
 		return fmt.Errorf("invalid ClickHouse query budget")
 	}
 	valid := func(s string) bool {
@@ -183,6 +191,24 @@ func (c *Config) validateMapping() error {
 	}
 	if !valid(c.ReadMetric) || !valid(c.WriteMetric) {
 		return fmt.Errorf("invalid metric name")
+	}
+	if c.ExpectedInstanceHashes != nil {
+		if len(c.ExpectedInstanceHashes) != len(c.TargetAliases) {
+			return fmt.Errorf("expected instance inventory must cover every tag")
+		}
+		for tag, hashes := range c.ExpectedInstanceHashes {
+			if _, ok := c.TargetAliases[tag]; !ok || len(hashes) == 0 || len(hashes) > 1<<19 {
+				return fmt.Errorf("invalid ClickHouse instance inventory")
+			}
+			for i, h := range hashes {
+				if len(h) != 2*sha256.Size || strings.ToLower(h) != h || i > 0 && h <= hashes[i-1] {
+					return fmt.Errorf("expected sorted, distinct lowercase SHA-256 instance hashes")
+				}
+				if _, err := hex.DecodeString(h); err != nil {
+					return fmt.Errorf("invalid ClickHouse instance digest")
+				}
+			}
+		}
 	}
 	targets := map[string]bool{}
 	for tag, id := range c.TargetAliases {

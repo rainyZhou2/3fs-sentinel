@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -40,5 +42,28 @@ func TestIndependentNodeRequestBudgets(t *testing.T) {
 	})
 	if _, _, err := a.readNodes(t.Context()); err == nil {
 		t.Fatal("authorization failure accepted as missing evidence")
+	}
+}
+
+func TestNodeOutageRequiresTransportEvidence(t *testing.T) {
+	for _, test := range []struct {
+		err  error
+		want string
+	}{
+		{&net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}, model.NodeUnreachable},
+		{&net.OpError{Op: "dial", Err: syscall.EHOSTUNREACH}, model.NodeUnreachable},
+		{&net.OpError{Op: "read", Err: syscall.ECONNRESET}, model.NodeUnreachable},
+		{&net.OpError{Op: "dial", Err: syscall.ETIMEDOUT}, model.NodeTimeout},
+		{&net.OpError{Op: "remote error", Err: errors.New("untrusted certificate")}, ""},
+		{&net.OpError{Op: "remote error", Err: syscall.ECONNRESET}, ""},
+		{&net.OpError{Op: "read", Err: errors.New("unrecognized protocol")}, ""},
+		{&net.OpError{Op: "dial", Err: syscall.EACCES}, ""},
+		{io.EOF, ""},
+		{io.ErrUnexpectedEOF, ""},
+		{context.Canceled, ""},
+	} {
+		if got := outageReason(test.err); got != test.want {
+			t.Errorf("%v was classified as %q", test.err, got)
+		}
 	}
 }

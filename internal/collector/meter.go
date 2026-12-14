@@ -187,7 +187,7 @@ func (m *meter) collect(ctx context.Context, now time.Time) (out publication, er
 	if err := m.history.accept(*feed); err != nil {
 		return publication{}, err
 	}
-	return publication{data: data, oldest: end, expires: observed.expires, windowUntil: end.Add(time.Duration(alignment) * time.Second)}, nil
+	return publication{data: data, oldest: end, expires: observed.expires, windowEnd: observed.windowEnd, windowUntil: observed.windowUntil}, nil
 }
 
 func pairSamples(a, b meterSample, budget meterBudget) (counterReport, error) {

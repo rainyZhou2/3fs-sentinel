@@ -3,6 +3,7 @@ package factory
 import (
 	"crypto/sha256"
 	"fmt"
+	"os"
 	"testing"
 
 	v1 "github.com/3fsrf/3fs-reliability-fabric/api/v1alpha1"
@@ -11,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/yaml"
 )
 
 func TestClickHouseShards(t *testing.T) {
@@ -63,5 +65,32 @@ func TestClickHouseShards(t *testing.T) {
 				t.Fatal("lost mapping")
 			}
 		})
+	}
+}
+
+func TestLabCounterInventory(t *testing.T) {
+	var cl v1.StorageCluster
+	var cm core.ConfigMap
+	for name, dst := range map[string]any{"cluster": &cl, "counters-config": &cm} {
+		raw, err := os.ReadFile("../../../test/lab/" + name + ".yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := yaml.UnmarshalStrict(raw, dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if cl.Spec.ClickHouse == nil || cl.Spec.ClickHouse.ConfigMapRef.Name != cm.Name {
+		t.Fatal("lab counter configuration not bound")
+	}
+	cfg, err := clickhouse.LoadConfig([]byte(cm.Data["config.json"]), "fixture")
+	if err != nil || len(cfg.ExpectedInstanceHashes) != 2 {
+		t.Fatal(err)
+	}
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(`["","one","","","","","",""]`)))
+	for tag := range cfg.TargetAliases {
+		if values := cfg.ExpectedInstanceHashes[tag]; len(values) != 1 || values[0] != hash {
+			t.Fatal("unbound expected instance", tag)
+		}
 	}
 }

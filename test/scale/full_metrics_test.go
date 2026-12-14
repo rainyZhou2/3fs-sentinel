@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
@@ -24,6 +25,17 @@ import (
 	"github.com/3fsrf/3fs-reliability-fabric/internal/snapshot"
 	"github.com/3fsrf/3fs-reliability-fabric/pkg/artifact"
 )
+
+const counterInstance = `["","one","","","","","",""]`
+
+func expectedInstances(aliases map[string]string) map[string][]string {
+	instances := []string{fmt.Sprintf("%x", sha256.Sum256([]byte(counterInstance)))}
+	expected := make(map[string][]string, len(aliases))
+	for tag := range aliases {
+		expected[tag] = instances
+	}
+	return expected
+}
 
 func counterEnd() time.Time { return epoch().Truncate(time.Minute) }
 
@@ -57,7 +69,7 @@ func (c counterConn) QueryContext(ctx context.Context, statement string, args []
 	if end.IsZero() {
 		end = counterEnd()
 	}
-	if !strings.Contains(statement, "FROM 3fs.counters") || !strings.Contains(statement, "readonly=1") || len(args) < 5 || len(args) > 2052 || args[0].Value != "r" || args[1].Value != "w" || !args[len(args)-1].Value.(time.Time).Equal(end) || !args[len(args)-2].Value.(time.Time).Equal(end.Add(-30*time.Minute)) {
+	if !strings.Contains(statement, "TIMESTAMP >= ? AND TIMESTAMP <= ?") || !strings.Contains(statement, "FROM 3fs.counters") || !strings.Contains(statement, "readonly=1") || len(args) < 5 || len(args) > 2052 || args[0].Value != "r" || args[1].Value != "w" || !args[len(args)-1].Value.(time.Time).Equal(end) || !args[len(args)-2].Value.(time.Time).Equal(end.Add(-30*time.Minute)) {
 		return nil, errors.New("unbound counter query")
 	}
 	if s.both != nil && call <= 2 {
@@ -87,7 +99,7 @@ func (c counterConn) QueryContext(ctx context.Context, statement string, args []
 type counterRows struct {
 	source *counterSource
 	tags   []driver.NamedValue
-	stamps [30]driver.Value
+	stamps [31]driver.Value
 	index  int
 }
 
@@ -96,16 +108,16 @@ func (*counterRows) Columns() []string {
 }
 func (r *counterRows) Close() error { r.source.rows.Add(int64(r.index)); return nil }
 func (r *counterRows) Next(dst []driver.Value) error {
-	if r.index == len(r.tags)*60 {
+	if r.index == len(r.tags)*62 {
 		return io.EOF
 	}
-	ts, tag := r.index%30, r.tags[r.index/60].Value
+	ts, tag := r.index%31, r.tags[r.index/62].Value
 	mode := r.source.mode
 	if mode == "missing" && tag == "tag-004096" {
 		return io.EOF
 	}
-	dst[0], dst[1], dst[2], dst[3], dst[4] = r.stamps[ts], "r", tag, "one", int64(ts*60)
-	if r.index%60 >= 30 {
+	dst[0], dst[1], dst[2], dst[3], dst[4] = r.stamps[ts], "r", tag, counterInstance, int64(ts*60)
+	if r.index%62 >= 31 {
 		dst[1], dst[4] = "w", int64(ts*120)
 	}
 	if mode == "reset" && tag == "tag-004096" && ts == 25 {
@@ -117,11 +129,11 @@ func (r *counterRows) Next(dst []driver.Value) error {
 	case "zero":
 		dst[4] = int64(0)
 	case "stream-error":
-		if r.index == 59 {
+		if r.index == 61 {
 			return io.ErrUnexpectedEOF
 		}
 	case "late":
-		dst[0] = counterEnd()
+		dst[0] = counterEnd().Add(time.Second)
 	case "foreign":
 		dst[2] = "unbound"
 	case "oversized":
@@ -145,11 +157,29 @@ func TestCounterUnixAlignment(t *testing.T) {
 	}
 }
 
+func TestCaptureCrossesAlignment(t *testing.T) {
+	cfg := clickhouse.Config{DSN: "test", ReadMetric: "r", WriteMetric: "w", TargetAliases: map[string]string{"one": "1"}}
+	cfg.ExpectedInstanceHashes = expectedInstances(cfg.TargetAliases)
+	p := (&counterSource{}).provider(cfg)
+	calls := 0
+	p.Now = func() time.Time {
+		calls++
+		if calls == 1 {
+			return counterEnd().Add(59 * time.Second)
+		}
+		return counterEnd().Add(time.Minute)
+	}
+	if f, err := p.Collect(t.Context(), model.CollectInput{}); err == nil || f.Complete || len(f.Metrics) != 0 || !strings.Contains(err.Error(), "crossed") {
+		t.Fatal(f, err)
+	}
+}
+
 func TestCounterBatches(t *testing.T) {
 	cfg := clickhouse.Config{DSN: "test", ReadMetric: "r", WriteMetric: "w", TargetAliases: map[string]string{}, MaxTotalRows: 400000, MaxConcurrent: 2, Timeout: 5 * time.Second}
 	for i := range 4097 {
 		cfg.TargetAliases[fmt.Sprintf("tag-%06d", i)] = "shared"
 	}
+	cfg.ExpectedInstanceHashes = expectedInstances(cfg.TargetAliases)
 	for _, mode := range []string{"parallel", "error", "missing", "reset", "foreign", "oversized", "budget", "cancelled", "series", "stream-error", "late", "zero"} {
 		t.Run(mode, func(t *testing.T) {
 			source := &counterSource{mode: mode, both: make(chan struct{})}
@@ -234,6 +264,7 @@ func fullConfig(ctx context.Context, a fullAdmin) (clickhouse.Config, error) {
 			inventory.TagChains[tag] = chain.ID
 		}
 	}
+	inventory.ExpectedInstanceHashes = expectedInstances(inventory.TargetAliases)
 	raw, err := json.Marshal(inventory)
 	if err != nil {
 		return clickhouse.Config{}, err
@@ -258,7 +289,7 @@ func captureFull(t testing.TB, a fullAdmin) (*model.ClusterSnapshot, artifact.Ma
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !s.Quality.Complete || len(s.Metrics) != 3*a.Chains+len(s.Targets) || source.rows.Load() != int64(180*a.Chains) {
+	if !s.Quality.Complete || len(s.Metrics) != 3*a.Chains+len(s.Targets) || source.rows.Load() != int64(186*a.Chains) {
 		t.Fatal("incomplete capture", len(s.MissingData), len(s.Metrics), source.rows.Load())
 	}
 	dir := filepath.Join(t.TempDir(), "snapshot")
@@ -281,7 +312,7 @@ func captureFull(t testing.TB, a fullAdmin) (*model.ClusterSnapshot, artifact.Ma
 	for _, c := range restored.Chains {
 		for _, id := range c.OrderedTargetIDs {
 			row, ok := g.MetricsForChainTarget(c.ID, id)
-			if !ok || row.ChainID != c.ID || *row.ReadBPS != 1 || *row.WriteBPS != 2 {
+			if !ok || !row.ClickHouseCounter() || row.ChainID != c.ID || *row.ReadBPS != 1 || *row.WriteBPS != 2 {
 				t.Fatal("unmeasured position", c.ID, id)
 			}
 		}

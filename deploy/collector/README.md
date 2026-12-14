@@ -37,7 +37,7 @@ printf '%s' "$(cat /sys/class/infiniband/mlx5_0/node_guid)" | sha256sum
 
 ## 节点停报与故障复盘
 
-某一节点的连接中断或请求超时，聚合仍会发布本轮其他节点和独立计量源的有效数据。不会补用前一轮设备、机架、盘符或计数器。报告的可选 `nodeGaps` 列出 `nodeId`、`observedAt` 和 `reason`，表示聚合端发现失联的时刻和原因。该时刻不能代替实际故障时间。聚合端以最多八个并发请求分批轮询，给每批预留相同的超时预算，全部批次合计最多使用当时剩余预算的一半。TLS 身份校验失败、HTTP 拒绝、响应与管理面冲突、整轮取消及过期仍撤销发布。
+某一节点明确发生连接被拒、连接重置、断管、主机或网络不可达或请求超时，聚合仍会发布本轮其他节点和独立计量源的有效数据。不会补用前一轮设备、机架、盘符或计数器。报告的可选 `nodeGaps` 列出 `nodeId`、`observedAt` 和 `reason`，表示聚合端发现失联的时刻和原因。该时刻不能代替实际故障时间。聚合端以最多八个并发请求分批轮询，给每批预留相同的超时预算，全部批次合计最多使用当时剩余预算的一半。双向 TLS 身份校验失败、远端 TLS 告警、HTTP 拒绝、意外 EOF、未知传输错误、响应与管理面冲突、整轮取消及过期仍撤销发布。
 
 可读取的部分报告保持 `/readyz` 可用。应同时监控 `threefsrf_collector_missing_nodes`。快照在 `missingData` 记录来源、节点、`nodeReport`、时间和原因，保持 `complete=false`。这种观测不能作在线建议、审批、恢复或重新加入的完整证据。严格解码的旧版消费者可能拒绝带 `nodeGaps` 或 `missingData[].observedAt` 的输入，先升级读取端，回退后重新采集。
 
@@ -84,7 +84,7 @@ printf '%s' "$(cat /sys/class/infiniband/mlx5_0/node_guid)" | sha256sum
 - 每个 Target、路径各有 `id` 和 `epoch`。这些字段与 `scopeRevision` 遵循设备标识符规则。字节数用 uint64 十进制整数，Target 必填 `backgroundReadBytes`、`backgroundWriteBytes`，生产 `readBytes`、`writeBytes` 在两端同时提供或同时省略。路径必填 `productionBytes`。任何子计数器重置、回绕或计量进程重启都要更换该实体的 `epoch`。代次变化或数值倒退将拒绝窗口。两端观察本身无法识别未更换代次且回升至原值以上的重置。
 - 预算由独立容量测试提供。同步进度、成员和容量沿用下表约束。目标数为 1 至 16384，路径和任务各最多 1024 个。无任务时 `recoveryProgress` 必须是空数组，无路径时三份 `paths` 均为空数组。计量进程按 ID 排序配对，保留原始整数边界向聚合端提供 [v1 计数器报告](recovery-counters.json)。它无法从 3FS 剩余操作数、设备总吞吐或本机系统文件推断这些上游业务字节和安全容量。
 - 输入目录须为绝对路径，禁止符号链接、非普通文件、组或其他用户可写的目录和文件。每份输入和最终响应上限均为 8 MiB。由来源在同一文件系统内先完整写入临时文件，再原子更名并保持已发布文件不可变，最后发布预算文件。来源负责保留所需窗口起点及清理过期文件。计量端不写入文件，重启后直接重读两个边界。进程内拒绝时间倒退、同一时刻数据冲突和已知任务进度倒退，跨重启的历史一致性依赖来源。
-- 新窗口开始时旧报告失效，即使下一次轮询尚未完成也不沿用。限时内缺失边界、预算过期或校验失败会使数据接口和就绪检查返回 503。设置短于对齐间隔的轮询周期，给上游留出原子发布的时间。跨界时从同一新窗口整轮重新采集。观察 `threefsrf_collector_window_end_timestamp_seconds`、`threefsrf_collector_budget_expiry_timestamp_seconds` 与采集失败计数。
+- 计量端与聚合端在下一对齐时刻立即撤销旧报告，即使下一次轮询尚未完成也不沿用。聚合端拒收跨界响应，遥测消费者在读取完整响应后复验期限。限时内缺失边界、预算过期或校验失败会使数据接口和就绪检查返回 503。样例聚合轮询等待 10 秒，单轮上限 45 秒。现场根据实测设置短于对齐间隔的轮询周期，给上游留出原子发布的时间。跨界时从同一新窗口整轮重新采集。观察 `threefsrf_collector_window_end_timestamp_seconds`、`threefsrf_collector_budget_expiry_timestamp_seconds` 与采集失败计数。
 
 回退时先将聚合端切回已有兼容来源，或移除 `recoveryEndpoint` 并重启聚合，再停用计量实例、撤回证书和目录读取权限。缺少计量时恢复估计可能为未知。无需数据库迁移、3FS 写入或 Kubernetes RBAC 变更。
 
@@ -95,14 +95,14 @@ printf '%s' "$(cat /sys/class/infiniband/mlx5_0/node_guid)" | sha256sum
 | 输入 | 约束和计算 |
 | --- | --- |
 | `version`、`clusterId`、`observedAt` | 版本为 `v1`，必须匹配本集群，时间采用 RFC3339。可附加 `topologyFingerprint`，填写时必须与本轮 Gateway 一致。禁止传入健康结论。 |
-| `windowStart`、`windowEnd` | 所有路径和 Target 共用同一个窗口。跨度等于 `windowSeconds`（1 到 86400 秒），终点为整秒且 Unix 秒数能被 `alignmentSeconds` 整除，后者为 1 到窗口秒数。窗口终点不得晚于观测时间，两者都须新鲜。对接现有 ClickHouse 时使用同一 UTC 窗口，终点按 `min(60 秒, maxGap)` 对齐。 |
+| `windowStart`、`windowEnd` | 所有路径和 Target 共用同一个窗口。跨度等于 `windowSeconds`（1 到 86400 秒），终点为整秒且 Unix 秒数能被 `alignmentSeconds` 整除，后者为 1 到窗口秒数。窗口终点不得晚于观测时间，两者都须新鲜。接收和输出时必须仍早于窗口终点加对齐间隔。对接现有 ClickHouse 时使用同一 UTC 窗口，终点按 `min(60 秒, maxGap)` 对齐。 |
 | `recoveryProgress` | 必填数组，最多 1024 项。稳定任务 ID 绑定单次同步，重新开始使用新 ID。总字节和完成字节来自同一观测，JSON 必须输出无损 uint64 十进制整数，禁止先转浮点。剩余量按整数相减。可选限速单位为 B/s。 |
 | `paths` | 必填数组，最多 1024 项。同一个共享瓶颈只给一行，含唯一 ID、2 到 4096 个不同 Target 端点、排除恢复流量的生产字节计数 `production` 和独立实测 `safeCapacityBps`。必须覆盖任务引用的路径和两端。 |
-| `targets` | 必填数组，最多 16384 项。每个任务的源和目的都要有独立行，提供 `backgroundRead`、`backgroundWrite` 和实测 `safeReadBps`、`safeWriteBps`。生产 `read`、`write` 必须成对提供或成对省略。三类流量（生产、后台、恢复）各计一次。 |
+| `targets` | 必填数组，1 至 16384 项。每个任务的源和目的都要有独立行，提供 `backgroundRead`、`backgroundWrite` 和实测 `safeReadBps`、`safeWriteBps`。生产 `read`、`write` 必须成对提供或成对省略。三类流量（生产、后台、恢复）各计一次。 |
 | 字节计数器 | 每个计数器都提供窗口边界的 `startBytes`、`endBytes` 和计数器世代 `startEpoch`、`endEpoch`。发生重启、清零或回绕时，发布方必须改变世代。世代变化或数值回退会拒绝报告。先用 uint64 计算差值，再除以窗口秒数得到 B/s。首轮和重启后都只使用同一响应内的两次测量。 |
-| 安全容量 | 每条路径和每个 Target 分别提供 `measuredAt`、`validUntil`。读写安全容量共用该 Target 的有效期，单位均为 B/s。测量必须来自独立的负载验证。禁止填写设备标称带宽或直接用生产流量推断。有效期取源端截止时间和测量时间加本地 `maxCapacityAgeSeconds`（1 到 31536000 秒）的较早者。全部预算按最早截止时间失效，写入 Target 的 `quality.staleAfter`。 |
+| 安全容量 | 每条路径和每个 Target 分别提供 `measuredAt`、`validUntil`。读写安全容量共用该 Target 的有效期，单位均为 B/s。测量必须来自独立的负载验证。禁止填写设备标称带宽或直接用生产流量推断。有效期取源端截止时间和测量时间加本地 `maxCapacityAgeSeconds`（1 到 31536000 秒）的较早者。全部预算按最早截止时间、窗口终点加最大年龄和下一对齐时刻中的最早者失效，写入每个 Target 的 `quality.staleAfter`。到期时不再有效。 |
 
-同一个 Target 的生产总量只允许一个来源。当 ClickHouse 已提交 Target 总量时，省略对应 `read` 和 `write`。若 ClickHouse 只提供每个 Chain 的计数，则可同时提供独立实测的 Target 总量用于核对。只传 Target 总量无法替代共享位置的独立实测。上游负责保留原始计量记录并确保工况和身份可信。异常、缺项和过期按不可用处理，实测零值保留为零。
+同一个 Target 的生产总量只允许一个来源。使用 ClickHouse 时先绑定[预期实例清单与精确窗口](../../test/evidence/README.md#实例清单与兼容性)。当 ClickHouse 已提交 Target 总量时，省略对应 `read` 和 `write`。若 ClickHouse 只提供每个 Chain 的计数，则可同时提供独立实测的 Target 总量用于核对。只传 Target 总量无法替代共享位置的独立实测。上游负责保留原始计量记录并确保工况和身份可信。异常、缺项和过期按不可用处理，实测零值保留为零。
 
 ### 既有文件接入
 

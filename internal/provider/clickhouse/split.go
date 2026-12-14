@@ -40,7 +40,7 @@ func SplitConfig(ctx context.Context, raw []byte) ([]byte, map[string][]byte, er
 			return nil, nil, err
 		}
 		id, chain := cfg.scope(tag)
-		binding := tagBinding{Target: id}
+		binding := tagBinding{Target: id, ExpectedInstanceHashes: cfg.ExpectedInstanceHashes[tag]}
 		if chain != "" {
 			binding.Chain = &chain
 		}
@@ -79,7 +79,7 @@ func SplitConfig(ctx context.Context, raw []byte) ([]byte, map[string][]byte, er
 		value.TagShards = append(value.TagShards, shardRef{Name: name, SHA256: digest})
 		buf.Reset()
 	}
-	value.TargetAliases, value.TagChains, value.TargetChains = nil, nil, nil
+	value.TargetAliases, value.TagChains, value.TargetChains, value.ExpectedInstanceHashes = nil, nil, nil, nil
 	root, err := json.MarshalIndent(value, "", "  ")
 	return root, parts, err
 }

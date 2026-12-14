@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	gatewayv1 "github.com/3fsrf/3fs-reliability-fabric/api/gateway/v1"
@@ -140,6 +141,33 @@ func (a *aggregator) node(ctx context.Context, n endpoint) (nodeReport, error) {
 	}
 	return report, nil
 }
+
+// A remote TLS alert is also wrapped in net.OpError. Only explicit
+// transport failures may preserve the other nodes' observations.
+func outageReason(err error) string {
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op != "dial" && op.Op != "read" && op.Op != "write" {
+		return ""
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, syscall.ETIMEDOUT) {
+		return model.NodeTimeout
+	}
+	if op != nil && (errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)) {
+		return model.NodeUnreachable
+	}
+	return ""
+}
+
+type nodeRejection struct {
+	id    string
+	cause error
+}
+
+func (e *nodeRejection) Error() string {
+	return "node " + e.id + " rejected: identity, protocol or report validation failed"
+}
+func (e *nodeRejection) Unwrap() error { return e.cause }
+
 func (a *aggregator) readNodes(ctx context.Context) ([]nodeReport, []telemetry.NodeGap, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -166,15 +194,9 @@ func (a *aggregator) readNodes(ctx context.Context) ([]nodeReport, []telemetry.N
 				report, err := a.node(attempt, n)
 				stop()
 				if err != nil {
-					var connection *net.OpError
-					reason := model.NodeUnreachable
-					switch {
-					case errors.Is(err, context.DeadlineExceeded):
-						reason = model.NodeTimeout
-					case errors.As(err, &connection), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
-					default:
-						// An authenticated rejection, invalid identity or invalid report is not an outage.
-						cancel(fmt.Errorf("node %s rejected: %w", n.ID, err))
+					reason := outageReason(err)
+					if reason == "" {
+						cancel(&nodeRejection{id: n.ID, cause: err})
 						return
 					}
 					gaps[i] = telemetry.NodeGap{ID: n.ID, Reason: reason, Observed: time.Now().UTC()}

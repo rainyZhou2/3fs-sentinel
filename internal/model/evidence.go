@@ -38,12 +38,24 @@ func (q DataQuality) UsableAt(at time.Time, maxAge time.Duration) bool {
 	return q.Complete && !q.ObservedAt.IsZero() && !q.ObservedAt.After(at) && at.Sub(q.ObservedAt) <= maxAge && (q.StaleAfter.IsZero() || at.Before(q.StaleAfter))
 }
 
-func (m TargetMetrics) Aligned(other TargetMetrics) bool {
+// Missing rows can identify a failed window but cannot be reconciled as measurements.
+func (m TargetMetrics) SameCounterWindow(other TargetMetrics) bool {
+	if !m.comparableCounters() || !other.comparableCounters() {
+		return false
+	}
+	if m.Quality.Source == "clickhouse" && other.Quality.Source == "clickhouse" && m.Quality.RawReference != other.Quality.RawReference {
+		return false
+	}
 	return m.WindowStart.Equal(other.WindowStart) && m.WindowEnd.Equal(other.WindowEnd) && m.Aggregation == other.Aggregation && m.SchemaVersion == other.SchemaVersion
 }
 
+func (m TargetMetrics) Aligned(other TargetMetrics) bool {
+	return (m.Quality.Source != "clickhouse" || m.Quality.Complete) &&
+		(other.Quality.Source != "clickhouse" || other.Quality.Complete) && m.SameCounterWindow(other)
+}
+
 func (m TargetMetrics) UsableAt(at time.Time, p Policy) bool {
-	return m.Quality.UsableAt(at, p.Guardrails.SnapshotMaxAge) && !m.WindowEnd.After(at) && at.Sub(m.WindowEnd) <= p.Guardrails.SnapshotMaxAge && m.WindowEnd.Sub(m.WindowStart) == p.BaselineWindow && m.SchemaVersion != "" && m.Aggregation != "" && m.ReadBPS != nil && m.WriteBPS != nil
+	return m.comparableCounters() && m.Quality.UsableAt(at, p.Guardrails.SnapshotMaxAge) && !m.WindowEnd.After(at) && at.Sub(m.WindowEnd) <= p.Guardrails.SnapshotMaxAge && m.WindowEnd.Sub(m.WindowStart) == p.BaselineWindow && m.SchemaVersion != "" && m.Aggregation != "" && m.ReadBPS != nil && m.WriteBPS != nil
 }
 
 func (a Action) Validate() error {

@@ -21,6 +21,7 @@ type Config struct {
 	DSN                     string
 	ReadMetric, WriteMetric string
 	TargetAliases           map[string]string
+	ExpectedInstanceHashes  map[string][]string
 	TargetChains, TagChains map[string]string
 	Window                  time.Duration
 	MaxRows                 uint64
@@ -39,7 +40,7 @@ type Provider struct {
 
 func (p Provider) Name() string { return "clickhouse" }
 func (p Provider) Capabilities(context.Context) (model.CapabilitySet, error) {
-	return model.CapabilitySet{SupportedRPCs: []string{"target-io-v1"}}, nil
+	return model.CapabilitySet{SupportedRPCs: []string{model.TargetIOQuery}}, nil
 }
 func (p Provider) Collect(ctx context.Context, input model.CollectInput) (fragment model.Fragment, err error) {
 	if err := ctx.Err(); err != nil {
@@ -74,7 +75,7 @@ func (p Provider) Collect(ctx context.Context, input model.CollectInput) (fragme
 	if now == nil {
 		now = time.Now
 	}
-	alignment := int64(min(time.Minute, p.Config.MaxGap) / time.Second)
+	alignment := int64(p.Config.alignment() / time.Second)
 	unix := now().Unix()
 	end := time.Unix(unix-unix%alignment, 0).UTC()
 	start := end.Add(-p.Config.Window)
@@ -107,7 +108,18 @@ func (p Provider) Collect(ctx context.Context, input model.CollectInput) (fragme
 	if err := context.Cause(work); err != nil {
 		return model.Fragment{}, err
 	}
-	return p.Config.result(ctx, start, end, queries)
+	fragment, err = p.Config.result(ctx, start, end, queries)
+	if err != nil {
+		return model.Fragment{}, err
+	}
+	if finished := now(); finished.Before(end) || !finished.Before(end.Add(p.Config.alignment())) {
+		return model.Fragment{}, fmt.Errorf("ClickHouse collection crossed the aligned window")
+	}
+	return fragment, nil
+}
+
+func (c Config) alignment() time.Duration {
+	return min(time.Minute, c.MaxGap).Truncate(time.Second)
 }
 
 type counterBatch struct {
@@ -130,7 +142,7 @@ func (a *counters) collectBatch(ctx context.Context, db *sql.DB, q counterBatch)
 	}
 	rows, err := db.QueryContext(ctx, q.sql, q.args...)
 	if err != nil {
-		return fmt.Errorf("fixed ClickHouse query target-io-v1: %w", err)
+		return fmt.Errorf("fixed ClickHouse query %s: %w", model.TargetIOQuery, err)
 	}
 	defer func() { err = errors.Join(err, rows.Close()) }()
 	var count, decoded, keyBytes uint64
@@ -159,7 +171,7 @@ func (a *counters) collectBatch(ctx context.Context, db *sql.DB, q counterBatch)
 			}
 			lastTag = tag
 		}
-		if tag == "" || metric != a.cfg.ReadMetric && metric != a.cfg.WriteMetric || at.Before(a.start) || !at.Before(a.end) {
+		if tag == "" || metric != a.cfg.ReadMetric && metric != a.cfg.WriteMetric || at.Before(a.start) || at.After(a.end) {
 			return fmt.Errorf("counter outside bound selection")
 		}
 		before := len(a.series)
@@ -252,8 +264,8 @@ func (c Config) queries(start, end time.Time) ([]counterBatch, error) {
 			}
 		}
 		q.args = append(q.args, start, end)
-		q.sql = fmt.Sprintf(`SELECT TIMESTAMP, metricName, tag, toJSONString(tuple(host, instance, mount_name, io, uid, pod, thread, statusCode)), val
-FROM 3fs.counters WHERE metricName IN (?, ?) AND tag IN (%s) AND TIMESTAMP >= ? AND TIMESTAMP < ?
+		q.sql = fmt.Sprintf(`SELECT TIMESTAMP, metricName, tag, toJSONString([host, instance, mount_name, io, uid, pod, thread, statusCode]), val
+FROM 3fs.counters WHERE metricName IN (?, ?) AND tag IN (%s) AND TIMESTAMP >= ? AND TIMESTAMP <= ?
 ORDER BY %s LIMIT %d SETTINGS max_execution_time=%d, max_rows_to_read=%d, max_result_rows=%d, max_bytes_to_read=%d, max_result_bytes=%d,
 read_overflow_mode='throw', result_overflow_mode='throw', sort_overflow_mode='throw', timeout_overflow_mode='throw', readonly=1`,
 			selection, order, q.rows+1, int(c.Timeout.Seconds()), q.readRows, q.rows, q.readBytes, q.resultBytes)

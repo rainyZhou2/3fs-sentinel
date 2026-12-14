@@ -57,7 +57,7 @@ func (p Provider) Collect(ctx context.Context, in model.CollectInput) (model.Fra
 	if resp.StatusCode != http.StatusOK {
 		return model.Fragment{}, fmt.Errorf("telemetry response status %d", resp.StatusCode)
 	}
-	return decode(resp.Body, in.ClusterID, time.Now().UTC())
+	return decodeWithClock(resp.Body, in.ClusterID, time.Now)
 }
 
 type Device struct {
@@ -116,6 +116,10 @@ type Report struct {
 }
 
 func decode(r io.Reader, cluster string, now time.Time) (model.Fragment, error) {
+	return decodeWithClock(r, cluster, func() time.Time { return now })
+}
+
+func decodeWithClock(r io.Reader, cluster string, clock func() time.Time) (model.Fragment, error) {
 	var v Report
 	const limit = 16 << 20
 	data, err := io.ReadAll(io.LimitReader(r, limit+1))
@@ -123,6 +127,7 @@ func decode(r io.Reader, cluster string, now time.Time) (model.Fragment, error) 
 		return model.Fragment{}, fmt.Errorf("invalid telemetry size")
 	}
 	issues, err := strict.UnmarshalStrict(data, &v)
+	now := clock().UTC()
 	if err != nil || len(issues) > 0 || v.Cluster != cluster || v.Version != "v1" || v.Observed.IsZero() || v.Observed.After(now) || len(v.Nodes)+len(v.Targets)+len(v.Devices)+len(v.Workloads)+len(v.Metrics)+len(v.Tasks)+len(v.Progress) == 0 {
 		return model.Fragment{}, fmt.Errorf("invalid telemetry report")
 	}

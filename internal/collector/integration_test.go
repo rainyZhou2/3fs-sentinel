@@ -142,7 +142,13 @@ func TestCollectorMTLS(t *testing.T) {
 		t.Fatal("anonymous TLS connection succeeded")
 	}
 	t.Run("recovery-counters-and-read-probe", func(t *testing.T) {
-		start := time.Now().UTC().Truncate(time.Minute)
+		// Keep the complete retry sequence within the same alignment interval.
+		unix := time.Now().Unix()
+		alignment := 60
+		for alignment < 1800 && unix%int64(alignment) > 10 {
+			alignment++
+		}
+		start := time.Unix(unix-unix%int64(alignment), 0).UTC()
 		input := strings.NewReplacer(
 			"2027-01-15T07:00:00Z", start.Add(-time.Hour).Format(time.RFC3339),
 			"2027-01-15T07:30:00Z", start.Add(-30*time.Minute).Format(time.RFC3339),
@@ -195,7 +201,7 @@ func TestCollectorMTLS(t *testing.T) {
 		live.MaxAge = 180
 		aggregateConfig.Probe = &probe
 		aggregateConfig.RecoveryFile = ""
-		aggregateConfig.Recovery = &recoveryEndpoint{Address: source.Listener.Addr().String(), TLS: files, Window: 1800, Alignment: 60, MaxCapacityAge: 86400}
+		aggregateConfig.Recovery = &recoveryEndpoint{Address: source.Listener.Addr().String(), TLS: files, Window: 1800, Alignment: alignment, MaxCapacityAge: 86400}
 		check := func(provider telemetry.Provider, state string) {
 			t.Helper()
 			f, err := provider.Collect(t.Context(), in)

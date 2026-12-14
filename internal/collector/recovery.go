@@ -124,16 +124,17 @@ func (e recoveryEndpoint) convert(data []byte, cluster, pin string, now time.Tim
 	if err := decode(data, &r); err != nil {
 		return observations{}, err
 	}
-	if r.Version != "v1" || r.Cluster != cluster || r.Pin != "" && r.Pin != pin || !fresh(r.Observed, now, age) ||
+	windowUntil := r.End.Add(time.Duration(e.Alignment) * time.Second)
+	if !validMeasurementLimits(e.Window, e.Alignment, e.MaxCapacityAge) || !now.Before(windowUntil) || r.Version != "v1" || r.Cluster != cluster || r.Pin != "" && r.Pin != pin || !fresh(r.Observed, now, age) ||
 		!fresh(r.End, now, age) || r.End.After(r.Observed) || r.End.Sub(r.Start) != time.Duration(e.Window)*time.Second ||
 		r.End.Nanosecond() != 0 || r.End.Unix()%int64(e.Alignment) != 0 {
 		return observations{}, errors.New("invalid counter report identity, freshness or alignment")
 	}
-	if r.Progress == nil || r.Paths == nil || r.Targets == nil || len(r.Progress) > 1024 || len(r.Paths) > 1024 || len(r.Targets) > 16384 {
+	if r.Progress == nil || r.Paths == nil || len(r.Targets) == 0 || len(r.Progress) > 1024 || len(r.Paths) > 1024 || len(r.Targets) > 16384 {
 		return observations{}, errors.New("invalid counter inventory size")
 	}
 	feed := &recoveryFeed{Version: r.Version, Cluster: r.Cluster, Observed: r.Observed, Progress: r.Progress}
-	var expires time.Time
+	expires := r.End.Add(min(age, time.Duration(e.Alignment)*time.Second))
 	check := func(measured, until time.Time, values ...*float64) error {
 		if measured.IsZero() || measured.After(r.Observed) || !now.Before(until) {
 			return errors.New("invalid or expired capacity measurement")
@@ -145,7 +146,7 @@ func (e recoveryEndpoint) convert(data []byte, cluster, pin string, now time.Tim
 		if maxUntil.Before(until) {
 			until = maxUntil
 		}
-		if expires.IsZero() || until.Before(expires) {
+		if until.Before(expires) {
 			expires = until
 		}
 		for _, v := range values {
@@ -199,5 +200,5 @@ func (e recoveryEndpoint) convert(data []byte, cluster, pin string, now time.Tim
 		return observations{}, err
 	}
 	feed.rawHash = digest
-	return observations{remote: feed, expires: expires}, nil
+	return observations{remote: feed, expires: expires, windowEnd: r.End, windowUntil: windowUntil}, nil
 }
