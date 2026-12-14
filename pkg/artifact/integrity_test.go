@@ -267,3 +267,59 @@ func TestStoreBaselineAnalysis(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRetentionOfPriorSimulator(t *testing.T) {
+	store := Store{Root: t.TempDir()}
+	a := buildAnalysis(t, "sha256:"+strings.Repeat("1", 64))
+	a.SimulatorVersion = "recovery-v2"
+	a.Input.SimulatorVersion = a.SimulatorVersion
+	dir := filepath.Join(store.Root, "legacy")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, AnalysisFile)
+	if err := writeJSON(file, &a); err != nil {
+		t.Fatal(err)
+	}
+	digest, n, err := fileHash(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := analysisManifest(&a, Section{Name: "analysis", Path: AnalysisFile, SHA256: digest, Rows: 1, Bytes: n, Required: true})
+	m.ContentHash, err = model.CanonicalHash(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSON(filepath.Join(dir, ManifestFile), m); err != nil {
+		t.Fatal(err)
+	}
+	path, err := store.Path(m.ContentHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(dir, path); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadAnalysis(path, DefaultLimits()); err == nil {
+		t.Fatal("prior simulator analysis accepted for review")
+	}
+	cutoff := time.Now().Add(-time.Hour)
+	pins := map[string]struct{}{m.ContentHash: {}}
+	if count, err := store.Prune(t.Context(), cutoff, pins, 1); err != nil || count != 0 {
+		t.Fatal(count, err)
+	}
+	delete(pins, m.ContentHash)
+	if count, err := store.Prune(t.Context(), cutoff, pins, 1); err != nil || count != 1 {
+		t.Fatal(count, err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("unreferenced prior analysis retained", err)
+	}
+}

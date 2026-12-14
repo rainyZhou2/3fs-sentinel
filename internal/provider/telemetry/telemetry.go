@@ -81,6 +81,8 @@ type targetMapping struct {
 	Device string `json:"physicalDevice"`
 }
 type report struct {
+	Progress        []progress             `json:"recoveryProgress,omitempty"`
+	Budgets         []pathBudget           `json:"recoveryPaths,omitempty"`
 	Nodes           []nodeMapping          `json:"nodes,omitempty"`
 	Targets         []targetMapping        `json:"targets,omitempty"`
 	Domains         []model.FailureDomain  `json:"failureDomains,omitempty"`
@@ -102,7 +104,7 @@ func decode(r io.Reader, cluster string, now time.Time) (model.Fragment, error) 
 		return model.Fragment{}, fmt.Errorf("invalid telemetry size")
 	}
 	issues, err := strict.UnmarshalStrict(data, &v)
-	if err != nil || len(issues) > 0 || v.Cluster != cluster || v.Version != "v1" || v.Observed.IsZero() || v.Observed.After(now) || len(v.Nodes)+len(v.Targets)+len(v.Devices)+len(v.Workloads)+len(v.Metrics)+len(v.Tasks) == 0 {
+	if err != nil || len(issues) > 0 || v.Cluster != cluster || v.Version != "v1" || v.Observed.IsZero() || v.Observed.After(now) || len(v.Nodes)+len(v.Targets)+len(v.Devices)+len(v.Workloads)+len(v.Metrics)+len(v.Tasks)+len(v.Progress) == 0 {
 		return model.Fragment{}, fmt.Errorf("invalid telemetry report")
 	}
 	if err := aiworkload.Validate(v.Workloads); err != nil {
@@ -126,7 +128,7 @@ func decode(r io.Reader, cluster string, now time.Time) (model.Fragment, error) 
 		f.Targets = append(f.Targets, model.Target{ID: t.ID, NodeID: t.NodeID, PhysicalDevice: t.Device, Quality: q})
 	}
 	f.FailureDomains = v.Domains
-	if err := model.ValidateRecoveryTasks(f.Recoveries); err != nil {
+	if err := v.discover(&f); err != nil {
 		return model.Fragment{}, err
 	}
 	path := model.PathHealth{Path: "DataPath", State: "Unknown", Quality: q, ObservedAt: v.Observed}
@@ -163,19 +165,8 @@ func decode(r io.Reader, cluster string, now time.Time) (model.Fragment, error) 
 		}
 		f.Paths = append(f.Paths, model.PathHealth{Path: id, State: state, Detail: string(detail), Quality: q, ObservedAt: v.Observed})
 	}
-	for i := range f.Metrics {
-		m := &f.Metrics[i]
-		if err := m.Validate(); err != nil {
-			return model.Fragment{}, err
-		}
-		if m.WindowEnd.After(v.Observed) || m.Aggregation == "" || m.SchemaVersion == "" || m.ReadBPS == nil && m.WriteBPS == nil && m.BackgroundRead == nil && m.BackgroundWrite == nil && m.SafeReadBPS == nil && m.SafeWriteBPS == nil {
-			return model.Fragment{}, fmt.Errorf("invalid telemetry metric window")
-		}
-		m.Quality = q
-		m.Quality.ObservedAt = m.WindowEnd
-		if m.WindowEnd.Before(f.ObservedAt) {
-			f.ObservedAt = m.WindowEnd
-		}
+	if err := f.BindMetricObservations(v.Observed); err != nil {
+		return model.Fragment{}, err
 	}
 	for _, w := range f.Workloads {
 		if w.WindowEnd.After(v.Observed) {

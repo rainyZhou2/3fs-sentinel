@@ -76,7 +76,8 @@ func (Analyzer) Project(ctx context.Context, g *graph.Graph, p model.Policy, tas
 		return Production(g, p, id)
 	}
 	var window model.TargetMetrics
-	paths := map[string]stream{}
+	paths := map[string]model.RecoveryTask{}
+	unmeasured := len(model.UnmeasuredSyncs(g.Snapshot().Targets, tasks)) > 0
 	uncertain := false
 	for i, task := range tasks {
 		result := model.RecoveryResult{TaskID: task.ID, EffectiveBandwidth: model.Estimate{Unit: "B/s", Method: "average over equal-share completion epochs", Confidence: "Unknown"}, RecoverySeconds: model.Estimate{Unit: "s", Method: "pending bytes with shared source, destination, network and policy budgets", Confidence: "Unknown"}}
@@ -85,6 +86,23 @@ func (Analyzer) Project(ctx context.Context, g *graph.Graph, p model.Policy, tas
 		dst, _ := g.Target(st.destination)
 		sm, _ := g.MetricsForTarget(st.source)
 		dm, _ := g.MetricsForTarget(st.destination)
+		if unmeasured {
+			result.Limitations = append(result.Limitations, "syncing target lacks recovery measurements")
+		}
+		if e := task.Evidence; e != nil {
+			chain, _ := g.Chain(e.ChainID)
+			now := g.Snapshot().CreatedAt
+			age := p.Guardrails.SnapshotMaxAge
+			if !e.Matches(chain, src, dst) || !src.Quality.UsableAt(now, age) || !dst.Quality.UsableAt(now, age) || !chain.Quality.UsableAt(now, age) || g.Snapshot().ConfigChangedDuringCapture {
+				result.Limitations = append(result.Limitations, "recovery endpoints, state or chain version unconfirmed")
+			}
+			if e.ObservedAt.After(now) || now.Sub(e.ObservedAt) > age || e.WindowEnd.After(e.ObservedAt) || !e.WindowStart.Equal(sm.WindowStart) || !e.WindowEnd.Equal(sm.WindowEnd) {
+				result.Limitations = append(result.Limitations, "stale or misaligned recovery observations")
+			}
+			if bytes := e.Remaining(); bytes == nil || task.PendingSyncBytes == nil || *bytes != *task.PendingSyncBytes {
+				result.Limitations = append(result.Limitations, "recovery counters unavailable or inconsistent")
+			}
+		}
 		if i == 0 {
 			window = sm
 		}
@@ -114,10 +132,10 @@ func (Analyzer) Project(ctx context.Context, g *graph.Graph, p model.Policy, tas
 		if st.networkLow <= 0 {
 			result.Limitations = append(result.Limitations, "network production or capacity unknown or exhausted")
 		}
-		if previous, ok := paths[st.path]; ok && (previous.networkLow != st.networkLow || previous.networkHigh != st.networkHigh) {
+		if previous, ok := paths[st.path]; ok && (previous.NetworkCapacityBPS.Lower != cap.Lower || previous.NetworkCapacityBPS.Upper != cap.Upper || previous.NetworkProductionBPS == nil || task.NetworkProductionBPS == nil || *previous.NetworkProductionBPS != *task.NetworkProductionBPS) {
 			result.Limitations = append(result.Limitations, "shared network budgets disagree")
 		}
-		paths[st.path] = st
+		paths[st.path] = task
 		if task.PendingSyncBytes == nil {
 			result.Limitations = append(result.Limitations, "pending sync bytes unknown")
 		} else {

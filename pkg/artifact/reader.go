@@ -65,15 +65,19 @@ func strictObject(data []byte, v any) error {
 }
 
 func ReadManifest(dir string, limits Limits) (Manifest, error) {
+	return loadManifest(dir, limits, false)
+}
+
+func loadManifest(dir string, limits Limits, retiring bool) (Manifest, error) {
 	root, err := openDirectory(dir)
 	if err != nil {
 		return Manifest{}, err
 	}
 	defer root.Close()
-	return readManifest(root, limits)
+	return readManifest(root, limits, retiring)
 }
 
-func readManifest(root *os.Root, limits Limits) (Manifest, error) {
+func readManifest(root *os.Root, limits Limits, retiring bool) (Manifest, error) {
 	var m Manifest
 	defaults := DefaultLimits()
 	if limits.MaxManifestBytes <= 0 || limits.MaxManifestBytes > defaults.MaxManifestBytes || limits.MaxRecordBytes <= 0 || limits.MaxRecordBytes > defaults.MaxRecordBytes || limits.MaxSectionBytes <= 0 || limits.MaxSectionBytes > defaults.MaxSectionBytes || limits.MaxRows == 0 || limits.MaxRows > defaults.MaxRows {
@@ -93,7 +97,7 @@ func readManifest(root *os.Root, limits Limits) (Manifest, error) {
 	if err := strictObject(data, &m); err != nil {
 		return m, err
 	}
-	if err := m.Validate(); err != nil {
+	if err := m.validate(retiring); err != nil {
 		return m, err
 	}
 	hash, err := model.CanonicalHash(manifestWithoutHash(m))
@@ -194,7 +198,7 @@ func ReadSnapshot(dir string, limits Limits) (*model.ClusterSnapshot, Manifest, 
 		return nil, Manifest{}, err
 	}
 	defer root.Close()
-	m, err := readManifest(root, limits)
+	m, err := readManifest(root, limits, false)
 	if err != nil {
 		return nil, m, err
 	}
@@ -250,17 +254,17 @@ func ReadSnapshot(dir string, limits Limits) (*model.ClusterSnapshot, Manifest, 
 }
 
 func ReadAnalysis(dir string, limits Limits) (*model.AnalysisBundle, error) {
-	a, _, err := readAnalysis(dir, limits)
+	a, _, err := ReadAnalysisWithManifest(dir, limits)
 	return a, err
 }
 
-func readAnalysis(dir string, limits Limits) (*model.AnalysisBundle, Manifest, error) {
+func ReadAnalysisWithManifest(dir string, limits Limits) (*model.AnalysisBundle, Manifest, error) {
 	root, err := openDirectory(dir)
 	if err != nil {
 		return nil, Manifest{}, err
 	}
 	defer root.Close()
-	m, err := readManifest(root, limits)
+	m, err := readManifest(root, limits, false)
 	if err != nil {
 		return nil, m, err
 	}

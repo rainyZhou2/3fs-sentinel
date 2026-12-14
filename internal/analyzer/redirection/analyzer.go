@@ -92,7 +92,11 @@ func projectScenario(ctx context.Context, g *graph.Graph, p model.Policy, blast 
 				m, ok := g.MetricsForChainTarget(chain.ID, id)
 				if !ok || !m.UsableAt(snapshot.CreatedAt, p) {
 					complete = false
-					scenario.Limitations = append(scenario.Limitations, fmt.Sprintf("chain %s target %s lacks an aligned read/write baseline", chain.ID, id))
+					reason := g.MetricIssue(id)
+					if reason == "" {
+						reason = "lacks an aligned read/write baseline"
+					}
+					scenario.Limitations = append(scenario.Limitations, fmt.Sprintf("chain %s target %s %s", chain.ID, id, reason))
 					continue
 				}
 				if window.WindowEnd.IsZero() {
@@ -120,8 +124,8 @@ func projectScenario(ctx context.Context, g *graph.Graph, p model.Policy, blast 
 				if !ok {
 					load = recovery.Production(g, p, id)
 				}
-				aggregate, _ := g.MetricsForTarget(id)
-				if !aggregate.Aligned(window) {
+				aggregate, measured := g.MetricsForTarget(id)
+				if measured && !window.WindowEnd.IsZero() && !aggregate.Aligned(window) {
 					aligned = false
 				}
 				load.Known = load.Known && complete && !math.IsInf(total, 0)

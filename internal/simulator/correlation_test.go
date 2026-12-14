@@ -57,6 +57,8 @@ func TestSharedTargetAggregate(t *testing.T) {
 		m := s.Metrics[0]
 		m.ChainID = id
 		m.ReadBPS = rate(10)
+		m.WriteBPS = rate(5)
+		m.SafeReadBPS, m.SafeWriteBPS, m.BackgroundRead, m.BackgroundWrite = nil, nil, nil, nil
 		s.Metrics = append(s.Metrics, m)
 	}
 	in.Actions = []model.Action{{Type: model.FailNode, ResourceID: "b"}, {Type: model.FailNode, ResourceID: "e"}}

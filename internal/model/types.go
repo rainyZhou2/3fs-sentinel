@@ -158,14 +158,15 @@ type TargetMetrics struct {
 }
 
 type RecoveryTask struct {
-	ID                   string   `json:"id"`
-	SourceTargetID       string   `json:"sourceTargetId"`
-	DestinationTargetID  string   `json:"destinationTargetId"`
-	PendingSyncBytes     *uint64  `json:"pendingSyncBytes,omitempty"`
-	NetworkPathID        string   `json:"networkPathId"`
-	NetworkProductionBPS *float64 `json:"networkProductionBps,omitempty"`
-	NetworkCapacityBPS   Estimate `json:"networkCapacityBps"`
-	PolicyLimitBPS       *float64 `json:"policyLimitBps,omitempty"`
+	Evidence             *RecoveryEvidence `json:"evidence,omitempty"`
+	ID                   string            `json:"id"`
+	SourceTargetID       string            `json:"sourceTargetId"`
+	DestinationTargetID  string            `json:"destinationTargetId"`
+	PendingSyncBytes     *uint64           `json:"pendingSyncBytes,omitempty"`
+	NetworkPathID        string            `json:"networkPathId"`
+	NetworkProductionBPS *float64          `json:"networkProductionBps,omitempty"`
+	NetworkCapacityBPS   Estimate          `json:"networkCapacityBps"`
+	PolicyLimitBPS       *float64          `json:"policyLimitBps,omitempty"`
 }
 
 type PathHealth struct {
@@ -282,6 +283,18 @@ func cloneMetrics(in TargetMetrics) TargetMetrics {
 
 func cloneRecovery(in RecoveryTask) RecoveryTask {
 	out := in
+	if in.Evidence != nil {
+		e := *in.Evidence
+		if e.TotalBytes != nil {
+			v := *e.TotalBytes
+			e.TotalBytes = &v
+		}
+		if e.CompletedBytes != nil {
+			v := *e.CompletedBytes
+			e.CompletedBytes = &v
+		}
+		out.Evidence = &e
+	}
 	if in.PendingSyncBytes != nil {
 		v := *in.PendingSyncBytes
 		out.PendingSyncBytes = &v

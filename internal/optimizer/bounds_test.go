@@ -34,6 +34,15 @@ func TestScoreBoundNeverDiscardsAnImprovement(t *testing.T) {
 			s.Metrics = append(s.Metrics, m)
 		}
 	}
+	// Keep the synthetic position loads unchanged and reconcile their physical totals.
+	totals := map[string]float64{}
+	for _, m := range s.Metrics[len(ids):] {
+		totals[m.TargetID] += *m.ReadBPS
+	}
+	for i, id := range ids {
+		total := totals[id]
+		s.Metrics[i].ReadBPS, s.Metrics[i].WriteBPS = &total, &total
+	}
 	g, err := graph.Build(s)
 	if err != nil {
 		t.Fatal(err)

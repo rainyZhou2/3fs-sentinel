@@ -44,11 +44,11 @@ func mergeMetrics(s *model.ClusterSnapshot, f model.Fragment) {
 	}
 	type key struct {
 		target, chain string
-		start, end    time.Time
+		end           time.Time
 	}
 	index := map[key]int{}
 	id := func(m model.TargetMetrics) key {
-		return key{m.TargetID, m.ChainID, m.WindowStart.UTC(), m.WindowEnd.UTC()}
+		return key{m.TargetID, m.ChainID, m.WindowEnd.UTC()}
 	}
 	for i, m := range s.Metrics {
 		index[id(m)] = i
@@ -62,22 +62,33 @@ func mergeMetrics(s *model.ClusterSnapshot, f model.Fragment) {
 			continue
 		}
 		prev := &s.Metrics[i]
-		if !m.Aligned(*prev) || m.BackgroundRead != nil && prev.BackgroundRead != nil || m.BackgroundWrite != nil && prev.BackgroundWrite != nil || m.ReadBPS != nil || m.WriteBPS != nil || !m.Quality.Complete || prev.SafeReadBPS != nil && m.SafeReadBPS != nil || prev.SafeWriteBPS != nil && m.SafeWriteBPS != nil {
+		if !m.Aligned(*prev) || !m.Quality.Complete || !combineFields(prev, m) {
 			conflict(s, f.Source, m.TargetID, "metricWindow")
 			prev.Quality.Complete = false
 			continue
 		}
-		if m.SafeReadBPS != nil {
-			prev.SafeReadBPS = m.SafeReadBPS
-		}
-		if m.SafeWriteBPS != nil {
-			prev.SafeWriteBPS = m.SafeWriteBPS
-		}
-		if m.BackgroundRead != nil {
-			prev.BackgroundRead = m.BackgroundRead
-		}
-		if m.BackgroundWrite != nil {
-			prev.BackgroundWrite = m.BackgroundWrite
+		prev.Quality.Include(m.Quality, s.CreatedAt)
+	}
+}
+
+func combineFields(dst *model.TargetMetrics, src model.TargetMetrics) bool {
+	fields := [...]struct {
+		dest  **float64
+		value *float64
+	}{
+		{&dst.ReadBPS, src.ReadBPS}, {&dst.WriteBPS, src.WriteBPS},
+		{&dst.SafeReadBPS, src.SafeReadBPS}, {&dst.SafeWriteBPS, src.SafeWriteBPS},
+		{&dst.BackgroundRead, src.BackgroundRead}, {&dst.BackgroundWrite, src.BackgroundWrite},
+	}
+	for _, field := range fields {
+		if field.value != nil && *field.dest != nil {
+			return false
 		}
 	}
+	for _, field := range fields {
+		if field.value != nil {
+			*field.dest = field.value
+		}
+	}
+	return true
 }

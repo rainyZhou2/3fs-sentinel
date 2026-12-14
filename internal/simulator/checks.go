@@ -45,9 +45,8 @@ func assess(bundle *model.AnalysisBundle, g, base *graph.Graph) {
 			break
 		}
 	}
-	synced := map[string]bool{}
-	for _, task := range s.Recoveries {
-		synced[task.DestinationTargetID] = true
+	if len(model.UnmeasuredSyncs(s.Targets, s.Recoveries)) > 0 {
+		recoveries = append(recoveries, "syncing target lacks recovery task")
 	}
 	for _, target := range s.Targets {
 		if len(g.ChainsForTarget(target.ID)) == 0 {
@@ -81,9 +80,6 @@ func assess(bundle *model.AnalysisBundle, g, base *graph.Graph) {
 		}
 		if !ok || node.Status != "HEARTBEAT_CONNECTED" || !valid(node.Quality) || node.ConfigVersion == "" || !valid(target.Quality) || target.State == model.Unknown || target.PhysicalDevice == "" {
 			topology = append(topology, "target, device or node evidence incomplete")
-		}
-		if target.State == model.Syncing && !synced[target.ID] {
-			recoveries = append(recoveries, "syncing target lacks recovery task")
 		}
 	}
 	for _, f := range r.Findings {

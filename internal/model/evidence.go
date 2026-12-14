@@ -32,6 +32,11 @@ func (a Action) Validate() error {
 		}
 	case AddRecoveryLoad:
 		if !resource && !target && recovery && !candidate {
+			for _, task := range a.RecoveryTasks {
+				if task.Evidence != nil {
+					return fmt.Errorf("simulation cannot supply measured recovery evidence")
+				}
+			}
 			return ValidateRecoveryTasks(a.RecoveryTasks)
 		}
 	case EvaluateChainCandidate:
@@ -57,6 +62,9 @@ func ValidateRecoveryTasks(tasks []RecoveryTask) error {
 	for _, task := range tasks {
 		if task.SourceTargetID == "" || task.DestinationTargetID == "" || task.SourceTargetID == task.DestinationTargetID {
 			return fmt.Errorf("recovery %q requires distinct target IDs", task.ID)
+		}
+		if task.Evidence != nil && !task.Evidence.validFor(task) {
+			return fmt.Errorf("invalid progress evidence for recovery %q", task.ID)
 		}
 		cap := task.NetworkCapacityBPS
 		if !finiteRange(cap.Lower, 0, math.MaxFloat64) || !finiteRange(cap.Upper, cap.Lower, math.MaxFloat64) || cap.Known && cap.Unit != "B/s" {

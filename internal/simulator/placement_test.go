@@ -62,3 +62,73 @@ func TestRejectCrossTagExchange(t *testing.T) {
 		t.Fatal("tag boundary crossed")
 	}
 }
+
+func TestPositionTransferAndTableBinding(t *testing.T) {
+	s, in := fixture(t)
+	s.Chains[0].PreferredTargetIDs = []string{"a"}
+	s.Metrics[0].BackgroundRead = rate(5)
+	s.Chains[1].OrderedTargetIDs[1] = "a"
+	scoped := s.Metrics[0]
+	scoped.ChainID = "0"
+	scoped.BackgroundRead, scoped.BackgroundWrite, scoped.SafeReadBPS, scoped.SafeWriteBPS = nil, nil, nil, nil
+	scoped.ReadBPS, scoped.WriteBPS = rate(15), rate(6)
+	other := scoped
+	other.ChainID, other.ReadBPS, other.WriteBPS = "1", rate(5), rate(4)
+	s.Metrics = append(s.Metrics, scoped, other)
+	moved := s.Chains[0]
+	moved.OrderedTargetIDs = []string{"d", "b", "c"}
+	moved.PreferredTargetIDs = []string{"d"}
+	in.Actions = []model.Action{{Type: model.EvaluateChainCandidate, CandidateTables: []model.ChainTable{s.ChainTables[0]}, CandidateChains: []model.Chain{moved}}}
+	a := simulate(t, s, in)
+	found := map[string]float64{}
+	for _, load := range a.Candidate.Loads {
+		if load.ProjectedReadBPS.Known {
+			found[load.TargetID] = load.ProjectedReadBPS.Upper
+		}
+	}
+	if found["d"] != 35 || found["a"] != 10 {
+		t.Fatalf("background moved with position: %v", found)
+	}
+	in.Actions[0].CandidateTables[0].Version = "2"
+	if _, err := (simulator.Simulator{}).Simulate(t.Context(), s, in); err == nil {
+		t.Fatal("accepted changed table")
+	}
+	in.Actions[0].CandidateTables = nil
+	in.Actions[0].CandidateChains[0] = s.Chains[0]
+	if _, err := (simulator.Simulator{}).Simulate(t.Context(), s, in); err == nil {
+		t.Fatal("accepted no-op placement")
+	}
+	in.Actions[0].CandidateChains[0] = moved
+	s.Metrics = nil
+	if a := simulate(t, s, in); a.FeasibleByModel {
+		t.Fatal("approved unmeasured move")
+	}
+}
+
+func TestOptimizationRequiresKnownScopeAndBudget(t *testing.T) {
+	s, in := fixture(t)
+	opt := optimizer.Optimizer{}
+	s.Chains[0].PreferredTargetIDs = []string{"a"}
+	for _, tc := range []struct {
+		id     string
+		budget int
+	}{{"", 1}, {"missing", 2}, {"0", 0}, {"0", optimizer.MaxEvaluationLimit + 1}} {
+		if _, err := opt.Optimize(t.Context(), s, in, tc.id, tc.budget); err == nil {
+			t.Fatal(tc)
+		}
+	}
+	if _, err := opt.OptimizeTable(t.Context(), s, in, "t", "other", 1); err == nil {
+		t.Fatal("unknown version")
+	}
+	if _, err := opt.OptimizeTable(t.Context(), nil, in, "t", "1", 1); err == nil {
+		t.Fatal("missing snapshot")
+	}
+	r, err := opt.Optimize(t.Context(), s, in, "0", 1)
+	if err != nil || !r.Truncated || r.Evaluated != 1 || r.Simulated+r.Pruned != r.Evaluated {
+		t.Fatal(r, err)
+	}
+	in.Actions = []model.Action{{Type: model.FailNode, ResourceID: "a"}}
+	if _, err := opt.Optimize(t.Context(), s, in, "0", 1); err == nil {
+		t.Fatal("accepted modified baseline")
+	}
+}

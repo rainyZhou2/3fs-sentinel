@@ -3,6 +3,7 @@ package clickhouse
 import (
 	"fmt"
 	strict "sigs.k8s.io/json"
+	"strings"
 	"time"
 )
 
@@ -11,6 +12,7 @@ type FileConfig struct {
 	ReadMetric    string            `json:"readMetric"`
 	WriteMetric   string            `json:"writeMetric"`
 	TargetAliases map[string]string `json:"targetAliases"`
+	TagChains     map[string]string `json:"tagChains,omitempty"`
 	TargetChains  map[string]string `json:"targetChains,omitempty"`
 	Window        time.Duration     `json:"window"`
 	MaxRows       uint64            `json:"maxRows"`
@@ -26,7 +28,7 @@ func LoadConfig(data []byte, dsn string) (Config, error) {
 	if dsn == "" {
 		return Config{}, fmt.Errorf("ClickHouse DSN secret is empty")
 	}
-	cfg := Config{MaxGap: value.MaxGap, DSN: dsn, ReadMetric: value.ReadMetric, WriteMetric: value.WriteMetric, TargetAliases: value.TargetAliases, TargetChains: value.TargetChains, Window: value.Window, MaxRows: value.MaxRows, Timeout: value.Timeout, MaxConcurrent: value.MaxConcurrent}
+	cfg := Config{MaxGap: value.MaxGap, DSN: dsn, ReadMetric: value.ReadMetric, WriteMetric: value.WriteMetric, TargetAliases: value.TargetAliases, TargetChains: value.TargetChains, TagChains: value.TagChains, Window: value.Window, MaxRows: value.MaxRows, Timeout: value.Timeout, MaxConcurrent: value.MaxConcurrent}
 	err := cfg.validate()
 	return cfg, err
 }
@@ -50,9 +52,28 @@ func (c *Config) validate() error {
 	if c.Timeout < time.Second || c.Timeout > 2*time.Minute || c.Window < 4*time.Second || c.Window > 24*time.Hour || c.MaxGap < time.Second || c.MaxGap > c.Window/2 || c.MaxRows > 1000000 || c.MaxConcurrent < 0 || c.MaxConcurrent > 16 {
 		return fmt.Errorf("invalid ClickHouse query budget")
 	}
+	valid := func(s string) bool {
+		return s != "" && len(s) <= 512 && strings.TrimSpace(s) == s && !strings.ContainsAny(s, "\x00\r\n")
+	}
+	if !valid(c.ReadMetric) || !valid(c.WriteMetric) {
+		return fmt.Errorf("invalid metric name")
+	}
+	targets := map[string]bool{}
 	for tag, id := range c.TargetAliases {
-		if tag == "" || id == "" {
+		targets[id] = true
+		if !valid(tag) || !valid(id) {
 			return fmt.Errorf("invalid target mapping")
+		}
+	}
+	for id, chain := range c.TargetChains {
+		if !targets[id] || !valid(chain) {
+			return fmt.Errorf("invalid target chain mapping")
+		}
+	}
+	for tag, chain := range c.TagChains {
+		id, ok := c.TargetAliases[tag]
+		if !ok || !valid(chain) || c.TargetChains[id] != "" {
+			return fmt.Errorf("invalid or ambiguous tag chain mapping")
 		}
 	}
 	return nil

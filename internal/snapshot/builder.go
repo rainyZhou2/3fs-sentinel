@@ -121,6 +121,7 @@ func (b Builder) Build(ctx context.Context, clusterID string) (*model.ClusterSna
 		snapshot.ConfigChangedDuringCapture = true
 		snapshot.MissingData = append(snapshot.MissingData, model.MissingData{Source: "snapshot-builder", Resource: clusterID, Field: "configVersion", Reason: "no authoritative config version"})
 	}
+	reconcileEvidence(snapshot)
 	snapshot.Quality.ObservedAt = snapshot.ObservedAt
 	snapshot.Quality.StaleAfter = snapshot.ObservedAt.Add(b.MaxSnapshotAge)
 	if snapshot.Stale(now) {

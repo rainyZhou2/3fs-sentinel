@@ -65,13 +65,19 @@ func (a *counters) result() model.Fragment {
 		tags = append(tags, tag)
 	}
 	sort.Strings(tags)
-	metrics := map[string]*model.TargetMetrics{}
+	type scope struct{ target, chain string }
+	metrics := map[scope]*model.TargetMetrics{}
 	for _, tag := range tags {
 		id := a.cfg.TargetAliases[tag]
-		m := metrics[id]
+		chain := a.cfg.TagChains[tag]
+		if chain == "" {
+			chain = a.cfg.TargetChains[id]
+		}
+		k := scope{id, chain}
+		m := metrics[k]
 		if m == nil {
-			m = &model.TargetMetrics{TargetID: id, ChainID: a.cfg.TargetChains[id], WindowStart: a.start, WindowEnd: a.end, Aggregation: "counter_delta_per_second_sum", QueryID: "target-io-v1", SchemaVersion: "3fs-counters-v1", Quality: model.DataQuality{Source: f.Source, ObservedAt: a.end, Complete: true, Confidence: "MetricEstimated"}}
-			metrics[id] = m
+			m = &model.TargetMetrics{TargetID: id, ChainID: chain, WindowStart: a.start, WindowEnd: a.end, Aggregation: "counter_delta_per_second_sum", QueryID: "target-io-v1", SchemaVersion: "3fs-counters-v1", Quality: model.DataQuality{Source: f.Source, ObservedAt: a.end, Complete: true, Confidence: "MetricEstimated"}}
+			metrics[k] = m
 		}
 		for _, name := range []string{a.cfg.ReadMetric, a.cfg.WriteMetric} {
 			key := pair{tag, name}
@@ -92,11 +98,14 @@ func (a *counters) result() model.Fragment {
 			**dest += v
 		}
 	}
-	ids := make([]string, 0, len(metrics))
+	ids := make([]scope, 0, len(metrics))
 	for id := range metrics {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	sort.Slice(ids, func(i, j int) bool {
+		x, y := ids[i], ids[j]
+		return cmp.Or(cmp.Compare(x.target, y.target), cmp.Compare(x.chain, y.chain)) < 0
+	})
 	for _, id := range ids {
 		m := metrics[id]
 		if !m.Quality.Complete {

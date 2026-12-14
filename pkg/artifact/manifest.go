@@ -43,6 +43,8 @@ type Manifest struct {
 
 var hashPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
+func ValidHash(value string) bool { return hashPattern.MatchString(value) }
+
 func (m Manifest) Section(name string) (Section, bool) {
 	for _, section := range m.Sections {
 		if section.Name == name {
@@ -70,7 +72,9 @@ func snapshotSections() []Section {
 	}
 }
 
-func (m Manifest) Validate() error {
+func (m Manifest) Validate() error { return m.validate(false) }
+
+func (m Manifest) validate(retiring bool) error {
 	if strings.TrimSpace(m.ClusterID) == "" || strings.TrimSpace(m.ConfigVersion) == "" || !hashPattern.MatchString(m.ContentHash) || m.CreatedAt.IsZero() || m.SourceStart.IsZero() || m.SourceEnd.Before(m.SourceStart) {
 		return fmt.Errorf("invalid manifest identity, time or hash")
 	}
@@ -82,7 +86,9 @@ func (m Manifest) Validate() error {
 		}
 		schema = snapshotSections()
 	case model.AnalysisAPIVersion:
-		if m.ParserVersion != "none" || m.NormalizerVersion != model.SimulatorVersion {
+		// v2 shares the v3 file layout, but its results cannot be replayed or approved.
+		legacy := retiring && m.NormalizerVersion == "recovery-v2"
+		if m.ParserVersion != "none" || (m.NormalizerVersion != model.SimulatorVersion && !legacy) {
 			return fmt.Errorf("unsupported analysis parser or simulator")
 		}
 		schema = []Section{{Name: "analysis", Path: AnalysisFile, Required: true}}

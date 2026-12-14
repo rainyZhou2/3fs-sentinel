@@ -22,6 +22,7 @@ type Graph struct {
 	targetDomains map[string][]string
 	domainTargets map[string][]string
 	metrics       map[string][]model.TargetMetrics
+	metricIssues  map[string]string
 }
 
 func Build(s *model.ClusterSnapshot) (*Graph, error) {
@@ -34,7 +35,7 @@ func Build(s *model.ClusterSnapshot) (*Graph, error) {
 		targetChains: map[string][]string{}, nodeTargets: map[string][]string{},
 		deviceTargets: map[string][]string{}, tableChains: map[string][]string{},
 		chainTables: map[string][]string{}, targetDomains: map[string][]string{}, domainTargets: map[string][]string{},
-		metrics: map[string][]model.TargetMetrics{},
+		metrics: map[string][]model.TargetMetrics{}, metricIssues: map[string]string{},
 	}
 	for _, n := range s.Nodes {
 		g.nodes[n.ID] = n
@@ -80,13 +81,11 @@ func Build(s *model.ClusterSnapshot) (*Graph, error) {
 		g.metrics[m.TargetID] = append(g.metrics[m.TargetID], m)
 	}
 	for targetID := range g.metrics {
-		sort.Slice(g.metrics[targetID], func(i, j int) bool {
-			left, right := g.metrics[targetID][i], g.metrics[targetID][j]
-			if left.ChainID != right.ChainID {
-				return left.ChainID < right.ChainID
-			}
-			return left.WindowEnd.Before(right.WindowEnd)
-		})
+		rows, reason := model.ReconcileTraffic(g.metrics[targetID], len(g.targetChains[targetID]), s.CreatedAt)
+		if reason != "" {
+			g.metricIssues[targetID] = reason
+		}
+		g.metrics[targetID] = rows
 	}
 	for _, domain := range s.FailureDomains {
 		for _, nodeID := range domain.NodeIDs {
@@ -155,35 +154,26 @@ func (g *Graph) TablesForChain(id string) []string {
 func (g *Graph) DomainsForTarget(id string) []string {
 	return append([]string(nil), g.targetDomains[id]...)
 }
+func (g *Graph) MetricIssue(targetID string) string { return g.metricIssues[targetID] }
+
 func (g *Graph) MetricsForTarget(id string) (model.TargetMetrics, bool) {
-	var selected model.TargetMetrics
-	found := false
-	for _, metric := range g.metrics[id] {
-		if metric.ChainID != "" {
-			continue
-		}
-		if !found || metric.WindowEnd.After(selected.WindowEnd) {
-			selected, found = metric, true
-		}
+	rows := g.metrics[id]
+	if len(rows) == 0 {
+		return model.TargetMetrics{}, false
 	}
-	return selected, found
+	return rows[0], true
 }
 
 func (g *Graph) MetricsForChainTarget(chainID, targetID string) (model.TargetMetrics, bool) {
-	var selected model.TargetMetrics
-	found := false
-	for _, metric := range g.metrics[targetID] {
-		if metric.ChainID == chainID && (!found || metric.WindowEnd.After(selected.WindowEnd)) {
-			selected, found = metric, true
-		}
+	rows := g.metrics[targetID]
+	if len(rows) == 1 && len(g.targetChains[targetID]) == 1 && g.targetChains[targetID][0] == chainID {
+		return rows[0], true
 	}
-	if found {
-		return selected, true
+	i := sort.Search(len(rows), func(i int) bool { return rows[i].ChainID >= chainID })
+	if i < len(rows) && rows[i].ChainID == chainID && chainID != "" {
+		return rows[i], true
 	}
-	if len(g.targetChains[targetID]) != 1 {
-		return model.TargetMetrics{}, false
-	}
-	return g.MetricsForTarget(targetID)
+	return model.TargetMetrics{}, false
 }
 
 func domainKind(kind string) string {

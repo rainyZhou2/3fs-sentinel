@@ -133,18 +133,23 @@ func (s Store) GetSnapshot(hash string, limits Limits) (*model.ClusterSnapshot, 
 }
 
 func (s Store) GetAnalysis(hash string, limits Limits) (*model.AnalysisBundle, error) {
+	a, _, err := s.GetAnalysisWithManifest(hash, limits)
+	return a, err
+}
+
+func (s Store) GetAnalysisWithManifest(hash string, limits Limits) (*model.AnalysisBundle, Manifest, error) {
 	p, err := s.Path(hash)
 	if err != nil {
-		return nil, err
+		return nil, Manifest{}, err
 	}
-	a, m, err := readAnalysis(p, limits)
+	a, m, err := ReadAnalysisWithManifest(p, limits)
 	if err != nil {
-		return nil, err
+		return nil, Manifest{}, err
 	}
 	if m.ContentHash != hash {
-		return nil, fmt.Errorf("analysis content address mismatch")
+		return nil, Manifest{}, fmt.Errorf("analysis content address mismatch")
 	}
-	return a, nil
+	return a, m, nil
 }
 
 func (s Store) Delete(hash string) error {
@@ -164,7 +169,7 @@ func (s Store) Delete(hash string) error {
 }
 
 func retire(path, hash string) error {
-	m, err := ReadManifest(path, DefaultLimits())
+	m, err := loadManifest(path, DefaultLimits(), true)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			if _, statErr := os.Lstat(path); errors.Is(statErr, os.ErrNotExist) {
