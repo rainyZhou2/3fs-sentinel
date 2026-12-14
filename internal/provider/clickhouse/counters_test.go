@@ -2,10 +2,24 @@ package clickhouse
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/3fsrf/3fs-reliability-fabric/internal/model"
 )
+
+func counterResult(t *testing.T, a *counters) model.Fragment {
+	t.Helper()
+	tags := slices.Sorted(maps.Keys(a.cfg.TargetAliases))
+	f, err := a.cfg.result(t.Context(), a.start, a.end, []counterBatch{{tags: tags, rates: a.rates(tags)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
 
 func TestCounterAggregation(t *testing.T) {
 	start := time.Unix(0, 0)
@@ -34,7 +48,7 @@ func TestCounterAggregation(t *testing.T) {
 					}
 				}
 			}
-			f := a.result()
+			f := counterResult(t, a)
 			if mode == "good" {
 				if !f.Complete || len(f.Metrics) != 1 || *f.Metrics[0].ReadBPS != 4 || *f.Metrics[0].WriteBPS != 4 {
 					t.Fatalf("invalid aggregation %+v", f)
@@ -60,7 +74,7 @@ func TestSharedTargetTagScopes(t *testing.T) {
 			a.add(k, start.Add(time.Minute), 60*delta)
 		}
 	}
-	f := a.result()
+	f := counterResult(t, a)
 	if !f.Complete || len(f.Metrics) != 3 {
 		t.Fatalf("missing scopes %+v", f)
 	}

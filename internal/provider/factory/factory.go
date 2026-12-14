@@ -17,6 +17,7 @@ import (
 	"github.com/3fsrf/3fs-reliability-fabric/internal/provider/hardware"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -73,7 +74,16 @@ func (f Factory) Providers(ctx context.Context, cluster *v1alpha1.StorageCluster
 			cleanup()
 			return nil, nil, err
 		}
-		config, err := clickhouse.LoadConfig([]byte(configMap.Data["config.json"]), string(dsn))
+		config, err := clickhouse.LoadConfigWithShards(ctx, []byte(configMap.Data["config.json"]), string(dsn), func(ctx context.Context, name string) ([]byte, error) {
+			if len(validation.IsDNS1123Subdomain(name)) != 0 {
+				return nil, fmt.Errorf("invalid tag shard ConfigMap name")
+			}
+			part, err := f.configMap(ctx, cluster.Namespace, name)
+			if err != nil {
+				return nil, err
+			}
+			return []byte(part.Data["tags.json"]), nil
+		})
 		if err != nil {
 			cleanup()
 			return nil, nil, err
