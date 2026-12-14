@@ -165,6 +165,11 @@ func decode(r io.Reader, cluster string, now time.Time) (model.Fragment, error) 
 		targets[t.ID] = true
 		f.Targets = append(f.Targets, model.Target{ID: t.ID, NodeID: t.NodeID, PhysicalDevice: t.Device, Quality: q})
 	}
+	for _, domain := range v.Domains {
+		if err := domain.ValidateGroup(); err != nil {
+			return model.Fragment{}, err
+		}
+	}
 	f.FailureDomains = v.Domains
 	if err := v.discover(&f); err != nil {
 		return model.Fragment{}, err

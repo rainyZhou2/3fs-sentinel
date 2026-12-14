@@ -88,12 +88,21 @@ func Build(s *model.ClusterSnapshot) (*Graph, error) {
 		g.metrics[targetID] = rows
 	}
 	for _, domain := range s.FailureDomains {
+		if err := domain.ValidateGroup(); err != nil {
+			return nil, err
+		}
 		for _, nodeID := range domain.NodeIDs {
+			if _, ok := g.nodes[nodeID]; !ok {
+				return nil, fmt.Errorf("unknown failure domain node %q", nodeID)
+			}
 			for _, targetID := range g.nodeTargets[nodeID] {
 				g.targetDomains[targetID] = uniqueSorted(append(g.targetDomains[targetID], domainKind(domain.Type)+"/"+domain.ID))
 			}
 		}
 		for _, deviceID := range domain.DeviceIDs {
+			if len(g.deviceTargets[deviceID]) == 0 {
+				return nil, fmt.Errorf("unknown failure domain device %q", deviceID)
+			}
 			for _, targetID := range g.deviceTargets[deviceID] {
 				g.targetDomains[targetID] = uniqueSorted(append(g.targetDomains[targetID], domainKind(domain.Type)+"/"+domain.ID))
 			}
@@ -191,7 +200,17 @@ func domainKind(kind string) string {
 }
 
 func (g *Graph) TargetsForResource(kind, id string) ([]string, error) {
-	targets := g.domainTargets[domainKind(kind)+"/"+id]
+	var targets []string
+	switch k := domainKind(kind); k {
+	case "node":
+		if _, known := g.nodes[id]; known && id != "N/A" {
+			targets = g.nodeTargets[id]
+		}
+	case "ssd":
+		targets = g.deviceTargets[id]
+	default:
+		targets = g.domainTargets[k+"/"+id]
+	}
 	if id == "" || len(targets) == 0 {
 		return nil, fmt.Errorf("resource %s/%s does not contain any target", kind, id)
 	}

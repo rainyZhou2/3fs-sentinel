@@ -125,6 +125,22 @@ func ValidateRecoveryTasks(tasks []RecoveryTask) error {
 	return nil
 }
 
+// External failure groups may describe placement, never create resource identities.
+func (d FailureDomain) ValidateGroup() error {
+	switch strings.ToLower(strings.TrimSpace(d.Type)) {
+	case "node", "ssd", "physicaldevice", "target":
+		return fmt.Errorf("reserved failure domain type %q", d.Type)
+	}
+	if d.ID == "" || d.Type == "" || strings.Contains(d.Type, "/") || strings.TrimSpace(d.Type) != d.Type || strings.TrimSpace(d.ID) != d.ID {
+		return fmt.Errorf("invalid failure domain %q", d.ID)
+	}
+	id := func(s string) string { return s }
+	if err := validateUnique("domain member node", d.NodeIDs, id); err != nil {
+		return err
+	}
+	return validateUnique("domain member device", d.DeviceIDs, id)
+}
+
 func validateEvidence(s *ClusterSnapshot, targets map[string]Target) error {
 	if err := ValidateRecoveryTasks(s.Recoveries); err != nil {
 		return err
