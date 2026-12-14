@@ -193,8 +193,11 @@ func (h *progressHistory) combine(cluster string, a model.Fragment, nodes []node
 		if p.Observed.Before(result.oldest) {
 			result.oldest = p.Observed
 		}
-		healthy := *p.Healthy && (v.DataPathHealthy == nil || *v.DataPathHealthy)
-		v.DataPathHealthy = &healthy
+		// A successful buffered read can be satisfied entirely from cache.
+		if p.Mode == "direct" || !*p.Healthy {
+			healthy := *p.Healthy && (v.DataPathHealthy == nil || *v.DataPathHealthy)
+			v.DataPathHealthy = &healthy
+		}
 		v.ReadProbe = p
 	}
 	if v.DataPathHealthy != nil {

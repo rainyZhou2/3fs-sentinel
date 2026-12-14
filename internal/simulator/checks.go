@@ -93,6 +93,9 @@ func assess(bundle *model.AnalysisBundle, g, base *graph.Graph) {
 		for _, path := range s.Paths {
 			if path.Path == name && valid(path.Quality) && !path.ObservedAt.IsZero() && !path.ObservedAt.After(s.CreatedAt) && s.CreatedAt.Sub(path.ObservedAt) <= age {
 				status = path.State
+				if name == "DataPath" && status == "Healthy" && path.Quality.Source == "telemetry" && (path.Quality.RawReference != s.Capabilities.TopologyFingerprint || s.ReadProbeMode(p) != "direct") {
+					status = "Unknown"
+				}
 			}
 		}
 		if status == "Healthy" {

@@ -76,7 +76,22 @@ func ValidateBaseline(plan *model.MaintenancePlan, snapshot *model.ClusterSnapsh
 func ValidUntil(snapshot *model.ClusterSnapshot, policy model.Policy) time.Time {
 	deadline := snapshot.ObservedAt.Add(policy.Guardrails.SnapshotMaxAge)
 	if snapshot.Quality.StaleAfter.Before(deadline) {
-		return snapshot.Quality.StaleAfter
+		deadline = snapshot.Quality.StaleAfter
+	}
+	// Older and externally generated snapshots may not propagate per-source deadlines.
+	shorten := func(t time.Time) {
+		if !t.IsZero() && t.Before(deadline) {
+			deadline = t
+		}
+	}
+	for i := range snapshot.Metrics {
+		shorten(snapshot.Metrics[i].Quality.StaleAfter)
+	}
+	for _, path := range snapshot.Paths {
+		shorten(path.Quality.StaleAfter)
+		if path.Path == "ReadProbe" {
+			shorten(path.ObservedAt.Add(policy.Guardrails.SnapshotMaxAge))
+		}
 	}
 	return deadline
 }

@@ -5,7 +5,32 @@ import (
 	"math"
 	"strings"
 	"time"
+
+	strict "sigs.k8s.io/json"
 )
+
+// ReadProbeMode only trusts successful probes bound to the captured placement.
+func (s *ClusterSnapshot) ReadProbeMode(p Policy) string {
+	var mode string
+	for _, path := range s.Paths {
+		if path.Path != "ReadProbe" {
+			continue
+		}
+		q := path.Quality
+		if mode != "" || q.Source != "telemetry" || q.RawReference == "" || q.RawReference != s.Capabilities.TopologyFingerprint ||
+			path.State != "Healthy" || !q.UsableAt(s.CreatedAt, p.Guardrails.SnapshotMaxAge) || !path.ObservedAt.Equal(q.ObservedAt) {
+			return ""
+		}
+		var detail struct {
+			Mode string `json:"mode"`
+		}
+		if issues, err := strict.UnmarshalStrict([]byte(path.Detail), &detail); err != nil || len(issues) != 0 || detail.Mode != "direct" && detail.Mode != "buffered" {
+			return ""
+		}
+		mode = detail.Mode
+	}
+	return mode
+}
 
 func (q DataQuality) UsableAt(at time.Time, maxAge time.Duration) bool {
 	return q.Complete && !q.ObservedAt.IsZero() && !q.ObservedAt.After(at) && at.Sub(q.ObservedAt) <= maxAge && (q.StaleAfter.IsZero() || at.Before(q.StaleAfter))

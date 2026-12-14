@@ -100,3 +100,26 @@ func syncSnapshot(s *model.ClusterSnapshot) *model.ClusterSnapshot {
 	s.Recoveries = []model.RecoveryTask{{ID: "r1", SourceTargetID: "a", DestinationTargetID: "b", PendingSyncBytes: &n, NetworkPathID: "p", NetworkProductionBPS: &production, NetworkCapacityBPS: model.Estimate{Known: true, Unit: "B/s", Lower: 100, Upper: 100, Method: "measured", Confidence: "MetricEstimated"}, Evidence: &model.RecoveryEvidence{Source: model.ProgressSource, ChainID: s.Chains[0].ID, ChainVersion: s.Chains[0].Version, ObservedAt: s.CreatedAt, WindowStart: source.WindowStart, WindowEnd: source.WindowEnd, TotalBytes: &n, CompletedBytes: &zero}}}
 	return s
 }
+
+func TestRecommendationNeedsDirectProbe(t *testing.T) {
+	for _, mode := range []string{"buffered", "missing", "direct", "foreign"} {
+		t.Run(mode, func(t *testing.T) {
+			s := fieldSnapshot(t, time.Now().UTC())
+			code := 10
+			switch mode {
+			case "buffered":
+				s.Paths[4].Detail = `{"mode":"buffered"}`
+			case "missing":
+				s.Paths = append(s.Paths[:4], s.Paths[5:]...)
+			case "foreign":
+				s.Paths[4].Quality.RawReference = "foreign"
+			case "direct":
+				code = 0
+			}
+			dir := writeLabSnapshot(t, s)
+			runCLI(t, code, "doctor", "--input", dir)
+			runCLI(t, code, "plan", "schedule", "--input", dir, "--node", "b")
+		})
+	}
+	runCLI(t, 2, "lab", "verify", "--server", "https://invalid.invalid", "--token-file", "missing", "--cluster", "lab", "--release", "e23f2af", "--allow-buffered-probe")
+}

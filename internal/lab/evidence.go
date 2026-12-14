@@ -119,12 +119,7 @@ func (e *Evidence) devices(ctx context.Context, s *model.ClusterSnapshot, p mode
 		case "DataPath":
 			paths[path.Path] = bound
 		case "ReadProbe":
-			var detail struct {
-				Mode string `json:"mode"`
-			}
-			if issues, err := strict.UnmarshalStrict([]byte(path.Detail), &detail); bound && err == nil && len(issues) == 0 {
-				e.ReadMode = detail.Mode
-			}
+			e.ReadMode = s.ReadProbeMode(p)
 		default:
 			if !strings.HasPrefix(path.Path, "NVMe/") && !strings.HasPrefix(path.Path, "RDMA/") {
 				continue
@@ -216,7 +211,7 @@ func (e *Evidence) traffic(ctx context.Context, g *graph.Graph, p model.Policy) 
 			continue
 		}
 		m, ok := g.MetricsForTarget(t.ID)
-		if expiry := m.Quality.StaleAfter; !expiry.IsZero() && expiry.Before(e.ValidUntil) {
+		if expiry := m.Quality.StaleAfter; !expiry.IsZero() && !expiry.After(e.ValidUntil) {
 			e.ValidUntil = expiry
 			if !e.CheckedAt.Before(expiry) {
 				e.Block("ExpiredBudget")

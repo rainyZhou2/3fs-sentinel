@@ -133,3 +133,25 @@ func TestProbeCannotBeOverridden(t *testing.T) {
 		}
 	}
 }
+
+func TestProbeStrength(t *testing.T) {
+	root, n := sysFixture(t)
+	node, err := (&sampler{root: root, node: n, cluster: "lab"}).read(t.Context(), observed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"buffered", "direct"} {
+		ok := true
+		out, err := new(progressHistory).combine("lab", adminData(), []nodeReport{node}, observations{probe: &telemetry.ReadProbe{Healthy: &ok, Mode: mode, Observed: observed}}, observed, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var report telemetry.Report
+		if err := decode(out.data, &report); err != nil {
+			t.Fatal(err)
+		}
+		if mode == "buffered" && report.DataPathHealthy != nil || mode == "direct" && (report.DataPathHealthy == nil || !*report.DataPathHealthy) {
+			t.Fatalf("wrong data path evidence for %s", mode)
+		}
+	}
+}

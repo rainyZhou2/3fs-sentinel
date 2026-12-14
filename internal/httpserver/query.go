@@ -196,7 +196,7 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request, route string, fil
 	}
 	latest, err := s.config.LatestSnapshot(ctx, q.Get("cluster"))
 	if err != nil || ctx.Err() != nil {
-		fail(404, "cluster_unavailable")
+		fail(observationStatus(err), "cluster_unavailable")
 		return
 	}
 	v, reason := s.readView(q, latest)

@@ -78,6 +78,7 @@ func verifyLabCommand(policy *string) *cobra.Command {
 	_ = cmd.MarkFlagRequired("release")
 	cmd.MarkFlagsOneRequired("input", "server")
 	cmd.MarkFlagsMutuallyExclusive("input", "server")
+	cmd.MarkFlagsMutuallyExclusive("server", "allow-buffered-probe")
 	cmd.MarkFlagsRequiredTogether("server", "cluster", "token-file")
 	return cmd
 }

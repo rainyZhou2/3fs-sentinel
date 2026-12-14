@@ -104,7 +104,7 @@ func doctorCommand() *cobra.Command {
 			"Topology":          "Verify node heartbeats, target states, SSD mapping and required failure domains.",
 			"ManagementPath":    "Check the gateway certificate, read queries and management status.",
 			"MetadataPath":      "Configure foundationDBSecretRef and an image containing fdbcli. Verify status json.",
-			"DataPath":          "Check telemetrySecretRef, device health and explicit dataPathHealthy evidence.",
+			"DataPath":          "Check device health, the topology fingerprint and a fresh direct read probe.",
 			"ObservabilityPath": "Verify ClickHouse counters, aliases, time coverage and query budget.",
 			"Traffic":           "Check measured safe capacity, background load, baseline window and projected utilization.",
 			"PositionCoverage":  "Supply aligned read/write counters per chain and shared target with reconciled totals.",

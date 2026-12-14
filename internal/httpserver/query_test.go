@@ -263,3 +263,14 @@ func TestConsolePathFreshnessAndRecoveryDegradation(t *testing.T) {
 		t.Fatal("stale path presented as usable")
 	}
 }
+
+func TestTransientPolicyRead(t *testing.T) {
+	c, _ := testConsole(t, 0)
+	c.LatestSnapshot = func(context.Context, string) (CaptureStatus, error) {
+		return CaptureStatus{}, ErrObservationUnavailable
+	}
+	h := New(c).Handler()
+	for _, p := range []string{"/capabilities", "/snapshot/summary", "/snapshot/export", "/api/v1/overview"} {
+		consoleGet(t, h, p+"?cluster=east", "unit", 503)
+	}
+}

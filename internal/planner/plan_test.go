@@ -93,3 +93,16 @@ func TestChainVersionsHashIsStableAndBindsVersions(t *testing.T) {
 		t.Fatal("version change ignored")
 	}
 }
+
+func TestEarliestEvidenceExpiry(t *testing.T) {
+	now := time.Now().UTC()
+	p := model.DefaultPolicy("c")
+	s := &model.ClusterSnapshot{ObservedAt: now, Quality: model.DataQuality{StaleAfter: now.Add(time.Minute)}, Metrics: []model.TargetMetrics{{Quality: model.DataQuality{StaleAfter: now.Add(time.Second)}}}}
+	if !ValidUntil(s, p).Equal(now.Add(time.Second)) {
+		t.Fatal("target budget outlived")
+	}
+	s.Paths = []model.PathHealth{{Path: "ReadProbe", ObservedAt: now, Quality: model.DataQuality{StaleAfter: now}}}
+	if !ValidUntil(s, p).Equal(now) {
+		t.Fatal("expired probe ignored")
+	}
+}

@@ -177,9 +177,13 @@ func TestCollectorMTLS(t *testing.T) {
 		check := func(provider telemetry.Provider, state string) {
 			t.Helper()
 			f, err := provider.Collect(t.Context(), in)
+			pathState := state
+			if state == "Healthy" {
+				pathState = "Unknown"
+			} // This fixture uses a buffered read.
 			if err != nil || !f.Complete || len(f.Recoveries) != 1 || *f.Recoveries[0].NetworkProductionBPS != 20 ||
 				*f.Recoveries[0].PendingSyncBytes != 10 || len(f.Metrics) != 2 || *f.Metrics[0].ReadBPS != 30 ||
-				len(f.Paths) != 4 || f.Paths[0].State != state || f.Paths[1].Path != "ReadProbe" || f.Paths[1].State != state ||
+				len(f.Paths) != 4 || f.Paths[0].State != pathState || f.Paths[1].Path != "ReadProbe" || f.Paths[1].State != state ||
 				f.Paths[1].Quality.RawReference != f.Capabilities.TopologyFingerprint || !strings.Contains(f.Paths[3].Detail, `"nodeId":"1"`) {
 				t.Fatalf("expected %s: %+v %v", state, f, err)
 			}

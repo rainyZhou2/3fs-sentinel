@@ -39,6 +39,7 @@ import (
 	api "k8s.io/client-go/tools/clientcmd/api"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	"sigs.k8s.io/yaml"
 )
 
 type fixtureRunner struct{}
@@ -115,6 +116,13 @@ func TestLeaderFailover(t *testing.T) {
 	checked(t, c.Create(ctx, &core.Secret{ObjectMeta: meta, Data: files}))
 	ref := core.SecretReference{Name: "lab"}
 	cluster := &v1.StorageCluster{ObjectMeta: meta, Spec: v1.StorageClusterSpec{ClusterID: "lab", Gateways: []v1.GatewayEndpoint{{Name: "lab", Endpoint: endpoint, ServerName: "localhost", CASecretRef: ref, ClientCertificateSecretRef: ref}}, Observation: v1.ObservationSpec{Interval: metav1.Duration{Duration: 10 * time.Second}, MaxSnapshotAge: metav1.Duration{Duration: time.Minute}}}}
+	raw, err := os.ReadFile("../lab/policy.yaml")
+	checked(t, err)
+	var policy v1.StorageReliabilityPolicy
+	checked(t, yaml.UnmarshalStrict(raw, &policy))
+	policy.Namespace = meta.Namespace
+	checked(t, c.Create(ctx, &policy))
+	cluster.Spec.Observation.PolicyRef = policy.Name
 	checked(t, c.Create(ctx, cluster))
 	kube := api.Config{Clusters: map[string]*api.Cluster{"test": {Server: cfg.Host, CertificateAuthorityData: cfg.CAData}}, AuthInfos: map[string]*api.AuthInfo{"test": {ClientCertificateData: cfg.CertData, ClientKeyData: cfg.KeyData}}, Contexts: map[string]*api.Context{"test": {Cluster: "test", AuthInfo: "test"}}, CurrentContext: "test"}
 	checked(t, clientcmd.WriteToFile(kube, dir+"/config"))
@@ -194,6 +202,10 @@ func TestLeaderFailover(t *testing.T) {
 		return true
 	})
 	_, caps := read(1-leader, "/capabilities?cluster=lab")
+	_, view := read(1-leader, "/api/v1/overview?cluster=lab")
+	if cluster.Status.ObservationPolicyHash == "" || !strings.Contains(view, cluster.Status.ObservationPolicyHash) || !strings.Contains(caps, cluster.Status.ObservationPolicyHash) {
+		t.Fatal("follower did not resolve pinned policy", view, caps)
+	}
 	if !strings.Contains(caps, "ListChains") || !strings.Contains(caps, first) {
 		t.Fatalf("capabilities missing or stale %s", caps)
 	}

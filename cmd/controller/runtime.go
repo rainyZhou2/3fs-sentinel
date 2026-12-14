@@ -82,9 +82,27 @@ func (h replicaHTTP) Start(ctx context.Context) error {
 		return <-done
 	}
 }
+
+// CRD status omits false values. Only a completed analysis carries a decision.
+func planStatus(status v1alpha1.StorageMaintenancePlanStatus) any {
+	var decision *bool
+	if status.AnalysisArtifactHash != "" || status.Phase == "Simulated" || status.Phase == "Approved" {
+		decision = &status.FeasibleByModel
+	}
+	return struct {
+		v1alpha1.StorageMaintenancePlanStatus
+		Decision *bool `json:"feasibleByModel,omitempty"`
+	}{status, decision}
+}
+
 func registerAPI(ctx context.Context, m ctrl.Manager, store artifact.Store, reconciler *controller.MaintenancePlanReconciler, metrics *observability.Metrics, namespace, address, cert, key string, token []byte, export bool) error {
 	const idIndex = "spec.clusterID"
 	if err := m.GetFieldIndexer().IndexField(ctx, &v1alpha1.StorageCluster{}, idIndex, func(o client.Object) []string { return []string{o.(*v1alpha1.StorageCluster).Spec.ClusterID} }); err != nil {
+		return err
+	}
+	// Read replicas serve policy-bound queries before they ever acquire the lease.
+	policies, err := m.GetCache().GetInformer(ctx, &v1alpha1.StorageReliabilityPolicy{})
+	if err != nil {
 		return err
 	}
 	plans, err := m.GetCache().GetInformer(ctx, &v1alpha1.StorageMaintenancePlan{})
@@ -124,7 +142,7 @@ func registerAPI(ctx context.Context, m ctrl.Manager, store artifact.Store, reco
 			return false
 		}
 	}
-	config := httpserver.Config{Store: store, Registry: metrics.Registry, TokenHash: sha256.Sum256(token), ExportEnabled: export, Leader: leader, Ready: func() bool { return clusters.HasSynced() && plans.HasSynced() }}
+	config := httpserver.Config{Store: store, Registry: metrics.Registry, TokenHash: sha256.Sum256(token), ExportEnabled: export, Leader: leader, Ready: func() bool { return clusters.HasSynced() && plans.HasSynced() && policies.HasSynced() }}
 	config.LatestSnapshot = func(ctx context.Context, id string) (httpserver.CaptureStatus, error) {
 		var list v1alpha1.StorageClusterList
 		opts := []client.ListOption{client.InNamespace(namespace), client.Limit(2)}
@@ -132,7 +150,7 @@ func registerAPI(ctx context.Context, m ctrl.Manager, store artifact.Store, reco
 			opts = append(opts, client.MatchingFields{idIndex: id})
 		}
 		if err := m.GetClient().List(ctx, &list, opts...); err != nil {
-			return httpserver.CaptureStatus{}, err
+			return httpserver.CaptureStatus{}, fmt.Errorf("%w: %w", httpserver.ErrObservationUnavailable, err)
 		}
 		if len(list.Items) != 1 || list.Items[0].DeletionTimestamp != nil {
 			return httpserver.CaptureStatus{}, fmt.Errorf("cluster missing or ambiguous")
@@ -141,7 +159,7 @@ func registerAPI(ctx context.Context, m ctrl.Manager, store artifact.Store, reco
 		status := cluster.Status
 		policy, hash, err := controller.ObservationPolicy(ctx, m.GetClient(), cluster)
 		if err != nil {
-			return httpserver.CaptureStatus{}, err
+			return httpserver.CaptureStatus{}, fmt.Errorf("%w: %w", httpserver.ErrObservationUnavailable, err)
 		}
 		ready := meta.FindStatusCondition(status.Conditions, "Ready")
 		current := hash == status.ObservationPolicyHash && ready != nil && ready.Status == metav1.ConditionTrue && ready.ObservedGeneration == cluster.Generation
@@ -156,7 +174,7 @@ func registerAPI(ctx context.Context, m ctrl.Manager, store artifact.Store, reco
 		if err := m.GetClient().Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &p); err != nil {
 			return nil, err
 		}
-		return p.Status, nil
+		return planStatus(p.Status), nil
 	}
 	server := &http.Server{Addr: address, Handler: httpserver.New(config).Handler(), TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13}}
 	return m.Add(replicaHTTP{server, cert, key, m.GetCache().WaitForCacheSync})

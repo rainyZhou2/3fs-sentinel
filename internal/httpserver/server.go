@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -22,6 +23,15 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
+
+var ErrObservationUnavailable = errors.New("observation unavailable")
+
+func observationStatus(err error) int {
+	if errors.Is(err, ErrObservationUnavailable) {
+		return http.StatusServiceUnavailable
+	}
+	return http.StatusNotFound
+}
 
 type CaptureStatus struct {
 	ObservationPolicyHash string        `json:"observationPolicyHash,omitempty"`
@@ -107,7 +117,7 @@ func (s *Server) resolve(r *http.Request) (string, error) {
 func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
 	latest, err := s.config.LatestSnapshot(r.Context(), r.URL.Query().Get("cluster"))
 	if err != nil {
-		writeJSON(w, 404, map[string]string{"error": "select an available cluster"})
+		writeJSON(w, observationStatus(err), map[string]string{"error": "select an available cluster"})
 		return
 	}
 	writeJSON(w, 200, struct {
@@ -120,7 +130,7 @@ func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
 func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) (artifact.Manifest, bool) {
 	hash, err := s.resolve(r)
 	if err != nil {
-		writeJSON(w, 404, map[string]string{"error": "snapshot unavailable"})
+		writeJSON(w, observationStatus(err), map[string]string{"error": "snapshot unavailable"})
 		return artifact.Manifest{}, false
 	}
 	snap, m, err := s.config.Store.GetSnapshot(hash, artifact.DefaultLimits())
