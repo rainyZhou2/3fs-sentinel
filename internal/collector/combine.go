@@ -23,6 +23,7 @@ type publication struct {
 	probe        *telemetry.ReadProbe
 	probeErr     error
 	expires      time.Time
+	windowUntil  time.Time
 }
 
 type observations struct {

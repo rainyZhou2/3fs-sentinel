@@ -29,6 +29,7 @@ type config struct {
 	MaxAge    int              `json:"maxAgeSeconds"`
 	Node      *nodeConfig      `json:"node,omitempty"`
 	Aggregate *aggregateConfig `json:"aggregate,omitempty"`
+	Meter     *meterConfig     `json:"meter,omitempty"`
 }
 type tlsFiles struct {
 	CA   string `json:"caFile"`
@@ -73,6 +74,12 @@ func (c config) validate() error {
 	}
 	if c.Interval < 1 || c.Interval > 3600 || c.Timeout < 1 || c.Timeout > 300 || c.MaxAge <= c.Interval+c.Timeout || c.MaxAge > 7200 {
 		return errors.New("invalid polling or freshness limits")
+	}
+	if c.Meter != nil {
+		if c.Node != nil || c.Aggregate != nil {
+			return errors.New("select one collector role")
+		}
+		return c.Meter.validate()
 	}
 	if (c.Node == nil) == (c.Aggregate == nil) {
 		return errors.New("select one collector role")

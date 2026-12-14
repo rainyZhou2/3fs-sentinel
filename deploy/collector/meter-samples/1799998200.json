@@ -1,0 +1,31 @@
+{
+  "version": "meter-v1",
+  "clusterId": "lab",
+  "scopeRevision": "layout-17",
+  "observedAt": "2027-01-15T07:30:00Z",
+  "paths": [
+    {
+      "id": "p",
+      "epoch": "net1",
+      "productionBytes": 18446744073709515615
+    }
+  ],
+  "targets": [
+    {
+      "id": "101",
+      "epoch": "src1",
+      "readBytes": 10,
+      "writeBytes": 3,
+      "backgroundReadBytes": 1,
+      "backgroundWriteBytes": 2
+    },
+    {
+      "id": "102",
+      "epoch": "dst1",
+      "readBytes": 10,
+      "writeBytes": 0,
+      "backgroundReadBytes": 0,
+      "backgroundWriteBytes": 0
+    }
+  ]
+}

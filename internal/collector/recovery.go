@@ -21,14 +21,18 @@ type recoveryEndpoint struct {
 }
 
 func (e recoveryEndpoint) validate() error {
-	if !address(e.Address) || !e.TLS.valid() || e.Window < 1 || e.Window > 86400 || e.Alignment < 1 || e.Alignment > e.Window || e.MaxCapacityAge < 1 || e.MaxCapacityAge > 365*86400 {
+	if !address(e.Address) || !e.TLS.valid() || !validMeasurementLimits(e.Window, e.Alignment, e.MaxCapacityAge) {
 		return errors.New("invalid recovery counter endpoint, window or capacity lifetime")
 	}
 	return nil
 }
 
+func validMeasurementLimits(window, alignment, maxCapacityAge int) bool {
+	return window >= 1 && window <= 86400 && alignment >= 1 && alignment <= window && maxCapacityAge >= 1 && maxCapacityAge <= 365*86400
+}
+
 func (e recoveryEndpoint) collect(ctx context.Context, client *http.Client, cluster, pin string, age time.Duration) (observations, error) {
-	raw, err := getJSON(ctx, client, e.Address, "/v1/recovery-counters", 8<<20)
+	raw, err := getJSON(ctx, client, e.Address, "/v1/recovery-counters", maxMeterFile)
 	if err != nil {
 		return observations{}, fmt.Errorf("recovery counter fetch: %w", err)
 	}
@@ -47,23 +51,29 @@ type counterReport struct {
 	Targets  []targetCounters     `json:"targets"`
 }
 type pathCounters struct {
-	ID         string      `json:"id"`
-	Targets    []string    `json:"targetIds"`
+	pathCapacity
 	Production counterPair `json:"production"`
-	Capacity   *float64    `json:"safeCapacityBps"`
-	Measured   time.Time   `json:"measuredAt"`
-	Until      time.Time   `json:"validUntil"`
+}
+type pathCapacity struct {
+	ID       string    `json:"id"`
+	Targets  []string  `json:"targetIds"`
+	Capacity *float64  `json:"safeCapacityBps"`
+	Measured time.Time `json:"measuredAt"`
+	Until    time.Time `json:"validUntil"`
 }
 type targetCounters struct {
-	ID              string       `json:"id"`
+	targetCapacity
 	Read            *counterPair `json:"read,omitempty"`
 	Write           *counterPair `json:"write,omitempty"`
 	BackgroundRead  counterPair  `json:"backgroundRead"`
 	BackgroundWrite counterPair  `json:"backgroundWrite"`
-	SafeRead        *float64     `json:"safeReadBps"`
-	SafeWrite       *float64     `json:"safeWriteBps"`
-	Measured        time.Time    `json:"measuredAt"`
-	Until           time.Time    `json:"validUntil"`
+}
+type targetCapacity struct {
+	ID        string    `json:"id"`
+	SafeRead  *float64  `json:"safeReadBps"`
+	SafeWrite *float64  `json:"safeWriteBps"`
+	Measured  time.Time `json:"measuredAt"`
+	Until     time.Time `json:"validUntil"`
 }
 type counterPair struct {
 	Start *uint64 `json:"startBytes"`

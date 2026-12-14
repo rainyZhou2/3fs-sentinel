@@ -26,7 +26,8 @@ type service struct {
 }
 
 func (p *publication) usable(now time.Time, age time.Duration) bool {
-	return p != nil && len(p.data) > 0 && fresh(p.oldest, now, age) && (p.expires.IsZero() || now.Before(p.expires))
+	return p != nil && len(p.data) > 0 && fresh(p.oldest, now, age) &&
+		(p.expires.IsZero() || now.Before(p.expires)) && (p.windowUntil.IsZero() || now.Before(p.windowUntil))
 }
 
 func (s *service) refresh(parent context.Context) {
@@ -105,6 +106,12 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var gauges string
 		if ready {
 			gauges = fmt.Sprintf("threefsrf_collector_age_seconds %f\n", now.Sub(result.oldest).Seconds())
+			if !result.expires.IsZero() {
+				gauges += fmt.Sprintf("threefsrf_collector_budget_expiry_timestamp_seconds %d\n", result.expires.Unix())
+			}
+			if !result.windowUntil.IsZero() {
+				gauges += fmt.Sprintf("threefsrf_collector_window_end_timestamp_seconds %d\n", result.oldest.Unix())
+			}
 			if s.path == "/v1/telemetry" {
 				gauges += fmt.Sprintf("threefsrf_collector_syncing_targets %d\n", result.syncing)
 				gauges += fmt.Sprintf("threefsrf_collector_missing_nodes %d\n", result.missingNodes)
@@ -114,9 +121,6 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 						success = 1
 					}
 					gauges += fmt.Sprintf("threefsrf_collector_read_probe_success %d\n", success)
-				}
-				if !result.expires.IsZero() {
-					gauges += fmt.Sprintf("threefsrf_collector_budget_expiry_timestamp_seconds %d\n", result.expires.Unix())
 				}
 				if result.counters != nil {
 					gauges += result.counters.metrics(now, s.age)
@@ -156,6 +160,12 @@ func (c config) newService(logger *slog.Logger, sysfs string) (*service, error) 
 			}
 			data, err := json.Marshal(report)
 			return publication{data: data, oldest: report.Observed}, err
+		}
+	} else if c.Meter != nil {
+		s.path = "/v1/recovery-counters"
+		m := meter{cfg: *c.Meter, cluster: c.Cluster, age: s.age}
+		s.collect = func(ctx context.Context) (publication, error) {
+			return m.collect(ctx, time.Now().UTC())
 		}
 	} else {
 		a, err := c.aggregator()

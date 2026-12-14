@@ -1,23 +1,23 @@
 # 3FS 只读采集器
 
-`3fsrf-collector` 有两种角色。每个受监控的 Linux 存储节点运行一个节点进程。管理网上独立的聚合进程定时拉取这些节点，使用现有 Admin Gateway 双轮采集 3FS 拓扑，向控制器提供 [v1 遥测](../../internal/provider/telemetry/telemetry.go)。节点无需 3FS 凭证。控制器无需宿主机挂载、设备文件或新增 Kubernetes 权限。
+`3fsrf-collector` 有三种互斥角色。每个受监控的 Linux 存储节点运行一个节点进程。独立计量进程可从受控文件读取累计字节和实测容量。管理网上的聚合进程定时拉取节点和计量数据，使用现有 Admin Gateway 双轮采集 3FS 拓扑，向控制器提供 [v1 遥测](../../internal/provider/telemetry/telemetry.go)。节点和计量进程无需 3FS 凭证。控制器无需宿主机挂载、设备文件或新增 Kubernetes 权限。
 
 ```text
 Linux sysfs ── 节点 /v1/node ─┐
 3FS Admin Gateway ────────────┼─ 聚合 /v1/telemetry ── telemetrySecretRef
 只读 FUSE 校验文件（可选）────┤
-实测计数器端点或文件（可选）──┘
+累计字节与预算 → 计量 /v1/recovery-counters（可选）──┘
 3FS ClickHouse 同步计数（可选）── 聚合 /metrics
 ```
 
 聚合端附上 Admin 双轮查询得到的 `topologyFingerprint`，其中包含每个 Target 的磁盘索引。Controller 还会直接采集同一集群的拓扑。两者指纹不同时不合并任何设备、路径和恢复信息，快照降级。先升级所有 Controller 再启用新采集器。回退到旧的严格 v1 消费者前先切回旧遥测来源。
 
-需要实测恢复预算和端到端文件读取时，使用 [aggregate-live.json](aggregate-live.json)。该配置依赖现场已有的计数器服务和挂载。仅聚合端需要访问指定的探针文件。所有样例地址、时间戳和摘要均需替换。部署方应逐一配置所有 Storage 节点，示例仅列出一个。聚合端把节点 ID 和实际采样时间写入每个设备的 `nodeId` 和 `observedAt`，控制器在设备和读取探针的 `Quality.RawReference` 中保留管理拓扑指纹。
+需要实测恢复预算和端到端文件读取时，使用 [aggregate-live.json](aggregate-live.json)。该配置依赖下文的计量进程或兼容服务以及现场挂载。仅聚合端需要访问指定的探针文件。所有样例地址、时间戳和摘要均需替换。部署方应逐一配置所有 Storage 节点，示例仅列出一个。聚合端把节点 ID 和实际采样时间写入每个设备的 `nodeId` 和 `observedAt`，控制器在设备和读取探针的 `Quality.RawReference` 中保留管理拓扑指纹。
 
 ## 安装和接入
 
 1. 从仓库根目录运行 `make linux ARCH=amd64` 或 `make linux ARCH=arm64`。在隔离的管理机和各存储节点安装对应架构的 `dist/linux-<arch>/3fsrf-collector` 到 `/usr/local/bin`，二进制和配置目录均由管理员控制。使用无登录权限的独立账号和组 `3fsrf-collector`，无需 root、裸盘、RDMA 设备访问或额外 capability。按部署规范安装 [systemd 单元](3fsrf-collector.service)。进程只读本机文件。
-2. 根据角色将 [node.json](node.json) 或 [aggregate.json](aggregate.json) 配置到 `/etc/3fsrf/collector/config.json`。样例默认只监听回环，跨机使用时替换为管理网的具体 IP 和端口。替换集群标识、设备摘要、位置、节点、证书和 Gateway 地址。配置不接受任意 URL、附加参数、未知或重复字段，不能同时启用两种角色。配置上限 1 MiB。
+2. 根据角色将 [node.json](node.json)、[meter.json](meter.json) 或 [aggregate.json](aggregate.json) 配置到 `/etc/3fsrf/collector/config.json`。样例默认只监听回环，跨机使用时替换为管理网的具体 IP 和端口。替换集群标识、设备摘要、位置、节点、证书和 Gateway 地址。配置不接受任意 URL、附加参数、未知或重复字段，不能同时启用多个角色。配置上限 1 MiB。
 3. 所有 HTTP 入口仅允许 TLS 1.3 双向认证的 GET，禁止请求体和查询参数。服务端 `serverTLS.caFile` 只信任授权客户端 CA，`allowedClientCN` 精确匹配单个客户端证书 CN。出站 `nodeTLS`、Gateway 的 `tls` 与可选 ClickHouse 的 `tls` 各使用独立的客户端身份和对应服务端 CA，证书 SAN 需覆盖校验名称。Gateway 将聚合身份加入当前集群的只读白名单。文件路径均为绝对路径，每个证书或密钥文件上限 1 MiB，私钥和口令文件仅服务账户可读，权限 0400 或 0600。其他输入禁止组或其他用户写。用防火墙限制访问方向。配置、证书轮换后逐台重启。
 4. 先启动节点再启动聚合。用对应的授权客户端检查 `/healthz`、`/readyz` 和角色数据接口。例如 `curl --fail --cacert "$CA" --cert "$CERT" --key "$KEY" "https://$COLLECTOR/readyz"`。不要跳过证书校验。控制器的 `StorageCluster.spec.telemetrySecretRef` 绑定同命名空间 Secret，键为 `endpoint`（聚合的 `https://<host>:<port>/v1/telemetry`）、`ca.crt`、`tls.crt` 和 `tls.key`。控制器的 Gateway 采集保持独立。ClusterID、Gateway 目标和时间同步必须一致。控制器对遥测 GET 的超时为 10 秒，响应上限 16 MiB。
 
@@ -67,6 +67,26 @@ printf '%s' "$(cat /sys/class/infiniband/mlx5_0/node_guid)" | sha256sum
 口令为单行文件，最多 4096 字节。只授权读取隔离集群的 [3fs.counters](https://github.com/deepseek-ai/3FS/blob/e23f2af/deploy/sql/3fs-monitor.sql) 表中固定查询需要的列，使用原生 TLS 端口。按 [ResyncWorker](https://github.com/deepseek-ai/3FS/blob/e23f2af/src/storage/sync/ResyncWorker.cc) 和 [StrongType 格式](https://github.com/deepseek-ai/3FS/blob/e23f2af/src/common/utils/StrongType.h) 读取 `storage.syncing.remaining_chunks_count`，实例格式为 `TargetId(101)-ChainVersion(6)`。只纳入唯一对应到含 Syncing 成员的链、且该 Target 为 Serving 的最新记录。相同时间重复值、同实例跨 host 或 pod、负值或溢出使该次指标失效。查询时间窗为最近 `maxAgeSeconds`，至多 5 秒，最多 65536 行、8 MiB 结果。
 
 `threefsrf_collector_sync_query_success` 标识查询结果。只在有新鲜且可绑定的样本时提供 `threefsrf_collector_sync_sources_observed` 和 `threefsrf_collector_remaining_chunk_operations`。后者是匹配实例的待写入和删除操作数之和，退出时可能清零，无法证明任务成功或推断剩余字节。此可选查询失败不使可用的 v1 遥测失效。
+
+### 从本地累计计数器提供恢复计量
+
+在有可信计数器和容量来源的主机上，以独立服务账户运行 `3fsrf-collector -config /etc/3fsrf/collector/meter.json`。参考 [meter.json](meter.json)，只授予读取指定目录和服务端证书的权限。将 `allowedClientCN` 绑定到聚合端专用计量客户端证书的 CN，在聚合端配置 `recoveryEndpoint`。两端使用相同的集群、窗口和对齐间隔。先检查计量进程的 `/readyz` 和 `/v1/recovery-counters`，再接入聚合端。
+
+计量进程每轮计算窗口终点 E，将当前 UTC Unix 秒向下对齐至 `alignmentSeconds` 的整数倍，起点 S 等于 E 减 `windowSeconds`。按文件名只读取 `meter.sourceDirectory` 下的三个输入，不扫描目录。下表链接是可运行契约测试的合成输入，现场需由可信采样器提供真实值。
+
+| 文件 | 版本 | 内容 |
+| --- | --- | --- |
+| [S.json](meter-samples/1799998200.json) | `meter-v1` | 起点所有 Target 和路径的累计字节 |
+| [E.json](meter-samples/1800000000.json) | `meter-v1` | 终点相同范围的累计字节 |
+| [E.budget.json](meter-samples/1800000000.budget.json) | `meter-budget-v1` | 终点同步进度、路径成员、实测安全容量、测量时间和到期时间 |
+
+- 文件名中的 S 和 E 是十进制 Unix 秒，`observedAt` 是与文件名精确对应的 RFC3339 时间。三份输入的 `clusterId`、`scopeRevision` 及 Target 和路径 ID 集合必须一致。采样器须在路径成员、设备归属或计量口径变化时更换 `scopeRevision`。若窗口不能整除对齐间隔，采样器还需提供每个所需起点的样本。预算文件可附加当前 `topologyFingerprint`，随后由聚合端核对 Gateway 观测。
+- 每个 Target、路径各有 `id` 和 `epoch`。这些字段与 `scopeRevision` 遵循设备标识符规则。字节数用 uint64 十进制整数，Target 必填 `backgroundReadBytes`、`backgroundWriteBytes`，生产 `readBytes`、`writeBytes` 在两端同时提供或同时省略。路径必填 `productionBytes`。任何子计数器重置、回绕或计量进程重启都要更换该实体的 `epoch`。代次变化或数值倒退将拒绝窗口。两端观察本身无法识别未更换代次且回升至原值以上的重置。
+- 预算由独立容量测试提供。同步进度、成员和容量沿用下表约束。目标数为 1 至 16384，路径和任务各最多 1024 个。无任务时 `recoveryProgress` 必须是空数组，无路径时三份 `paths` 均为空数组。计量进程按 ID 排序配对，保留原始整数边界向聚合端提供 [v1 计数器报告](recovery-counters.json)。它无法从 3FS 剩余操作数、设备总吞吐或本机系统文件推断这些上游业务字节和安全容量。
+- 输入目录须为绝对路径，禁止符号链接、非普通文件、组或其他用户可写的目录和文件。每份输入和最终响应上限均为 8 MiB。由来源在同一文件系统内先完整写入临时文件，再原子更名并保持已发布文件不可变，最后发布预算文件。来源负责保留所需窗口起点及清理过期文件。计量端不写入文件，重启后直接重读两个边界。进程内拒绝时间倒退、同一时刻数据冲突和已知任务进度倒退，跨重启的历史一致性依赖来源。
+- 新窗口开始时旧报告失效，即使下一次轮询尚未完成也不沿用。限时内缺失边界、预算过期或校验失败会使数据接口和就绪检查返回 503。设置短于对齐间隔的轮询周期，给上游留出原子发布的时间。跨界时从同一新窗口整轮重新采集。观察 `threefsrf_collector_window_end_timestamp_seconds`、`threefsrf_collector_budget_expiry_timestamp_seconds` 与采集失败计数。
+
+回退时先将聚合端切回已有兼容来源，或移除 `recoveryEndpoint` 并重启聚合，再停用计量实例、撤回证书和目录读取权限。缺少计量时恢复估计可能为未知。无需数据库迁移、3FS 写入或 Kubernetes RBAC 变更。
 
 ### 实时字节与带宽
 

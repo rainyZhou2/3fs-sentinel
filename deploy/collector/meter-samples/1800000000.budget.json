@@ -1,0 +1,46 @@
+{
+  "version": "meter-budget-v1",
+  "clusterId": "lab",
+  "scopeRevision": "layout-17",
+  "observedAt": "2027-01-15T08:00:00Z",
+  "recoveryProgress": [
+    {
+      "id": "sync-1",
+      "chainId": "9",
+      "chainVersion": "6",
+      "sourceTargetId": "101",
+      "destinationTargetId": "102",
+      "networkPathId": "p",
+      "totalBytes": 18446744073709551615,
+      "completedBytes": 18446744073709551605
+    }
+  ],
+  "paths": [
+    {
+      "id": "p",
+      "targetIds": [
+        "101",
+        "102"
+      ],
+      "safeCapacityBps": 100,
+      "measuredAt": "2027-01-15T07:00:00Z",
+      "validUntil": "2027-01-15T08:00:30Z"
+    }
+  ],
+  "targets": [
+    {
+      "id": "101",
+      "safeReadBps": 100,
+      "safeWriteBps": 100,
+      "measuredAt": "2027-01-15T07:00:00Z",
+      "validUntil": "2027-01-15T09:00:00Z"
+    },
+    {
+      "id": "102",
+      "safeReadBps": 100,
+      "safeWriteBps": 100,
+      "measuredAt": "2027-01-15T07:00:00Z",
+      "validUntil": "2027-01-15T09:00:00Z"
+    }
+  ]
+}

@@ -81,18 +81,26 @@ func (p *fileProbe) attempt(ctx context.Context) error {
 }
 
 func (c probeConfig) open() (*os.File, error) {
+	flags := 0
+	if c.Mode == "direct" {
+		flags = directFlag
+	}
+	return openInput(c.File, flags)
+}
+
+func openInput(path string, finalFlags int) (*os.File, error) {
 	const base = unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK
 	fd, err := unix.Open("/", base|unix.O_DIRECTORY, 0)
 	if err != nil {
 		return nil, err
 	}
-	parts := strings.Split(c.File[1:], "/")
+	parts := strings.Split(path[1:], "/")
 	for i, part := range parts {
 		flags := base
 		if i < len(parts)-1 {
 			flags |= unix.O_DIRECTORY
-		} else if c.Mode == "direct" {
-			flags |= directFlag
+		} else {
+			flags |= finalFlags
 		}
 		next, err := unix.Openat(fd, part, flags, 0)
 		closeErr := unix.Close(fd)
@@ -104,7 +112,7 @@ func (c probeConfig) open() (*os.File, error) {
 		}
 		fd = next
 	}
-	return os.NewFile(uintptr(fd), "read-probe"), nil
+	return os.NewFile(uintptr(fd), "collector-input"), nil
 }
 
 func (c probeConfig) verify() (err error) {
