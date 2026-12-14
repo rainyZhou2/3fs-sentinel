@@ -23,6 +23,13 @@ class TestSecurity(unittest.TestCase):
                     security.layout(root/"bad.tar", root)
             self.assertFalse((root/"outside").exists())
 
+    def test_approved_vulnerability_sources(self):
+        for url in ("https://vuln.go.dev", "https://storage.googleapis.com/go-vulndb"):
+            self.assertEqual(security.govuln_command(url), ["govulncheck", "-db", url])
+        for url in ("file:///empty", "http://vuln.go.dev", "", "https://vuln.go.dev.invalid"):
+            with self.assertRaises(ValueError):
+                security.govuln_command(url)
+
     def test_scan_policy(self):
         clean = {"Results": [{"Packages": [{"Name": "pkg"}], "Licenses": [{"Severity": "LOW", "Name": "MIT"}]}]}
         security.inspect(clean, True)

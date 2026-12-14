@@ -110,7 +110,7 @@ def payload(output):
     files = [output/"source.json", output/"commit", output/"toolchain"]
     for arch in ARCHES:
         files.append(DIST/f"3fsrfd-{arch}.oci.tar")
-        files.extend(DIST/f"linux-{arch}"/name for name in ("3fsrfd", "3fsrctl", "3fsrf-admin-gateway"))
+        files.extend(DIST/f"linux-{arch}"/name for name in ("3fsrfd", "3fsrctl", "3fsrf-admin-gateway", "3fsrf-collector"))
         for kind in ("image", "binaries"):
             files.extend(output/f"{arch}-{kind}.{ext}" for ext in ("cdx.json", "json"))
     return files
@@ -120,6 +120,12 @@ def commit():
     if run("git", "status", "--porcelain", "--untracked-files=all", capture=True).strip():
         raise ValueError("signing requires a clean checkout")
     return run("git", "rev-parse", "HEAD", capture=True)
+
+
+def govuln_command(database):
+    if database not in ("https://vuln.go.dev", "https://storage.googleapis.com/go-vulndb"):
+        raise ValueError("unsupported Go vulnerability database")
+    return ["govulncheck", "-db", database]
 
 
 def check_trivy():
@@ -153,10 +159,14 @@ def main():
     with tempfile.TemporaryDirectory(dir=output.parent) as parent:
         stage = Path(parent)/"verified"
         stage.mkdir()
+        vuln_version = ""
         if args.mode != "sbom":
-            if "Scanner: govulncheck@v1.8.0" not in run("govulncheck", "-version", capture=True).splitlines():
-                raise ValueError("expected govulncheck v1.8.0")
-            run("govulncheck", "./...")
+            command = govuln_command(os.environ.get("GOVULNDB", "https://vuln.go.dev"))
+            vuln_version = run(*command, "-version", capture=True)
+            if ("Scanner: govulncheck@v1.8.0" not in vuln_version.splitlines()
+                    or not any(row.startswith("DB updated: ") for row in vuln_version.splitlines())):
+                raise ValueError("expected govulncheck v1.8.0 with database metadata")
+            run(*command, "./...")
             scan("fs", "source", ["--license-full", "--skip-dirs", ".git", "--skip-dirs", "bin",
                                    "--skip-dirs", "dist", "."], stage, True)
         if args.mode != "source":
@@ -174,7 +184,7 @@ def main():
                         if args.mode != "sbom":
                             scan(target, name, inputs, stage)
         (stage/"commit").write_text(revision)
-        (stage/"toolchain").write_text(run("go", "version", capture=True)+run("trivy", "--version", capture=True))
+        (stage/"toolchain").write_text(run("go", "version", capture=True)+run("trivy", "--version", capture=True)+vuln_version)
         if initial is not None and inventory(binaries) != initial:
             raise ValueError("archive changed during scan")
         if signing:

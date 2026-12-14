@@ -25,6 +25,20 @@ make sign-archives
 make verify-signature
 ```
 
-签名阶段重新构建两种架构、重新扫描，并将提交号、工具版本、扫描摘要、四份 SBOM、六个程序和两个镜像归档绑定到 dist/signed/SHA256SUMS。用 OpenSSL 对清单签名并立即验签。核验方需要相同的 dist 文件布局、公钥、Python 和 OpenSSL。独立核对预期提交号、公钥和部署镜像摘要，避免回放旧版本。此流程不推送镜像，不生成远程仓库签名。
+签名阶段重新构建两种架构、重新扫描，并将提交号、工具版本、扫描摘要、四份 SBOM、八个程序和两个镜像归档绑定到 dist/signed/SHA256SUMS。用 OpenSSL 对清单签名并立即验签。核验方需要相同的 dist 文件布局、公钥、Python 和 OpenSSL。独立核对预期提交号、公钥和部署镜像摘要，避免回放旧版本。此流程不推送镜像，不生成远程仓库签名。
 
 回退时选择独立保管的前一版本归档，在隔离目录重新验签，核对 CRD、证据格式和配置兼容性后按[运行手册](../../docs/operations.md)恢复。签名失败、文件缺失或摘要不符时停止。单元测试使用临时 ECDSA 密钥覆盖签名、篡改拒绝和私钥权限，未使用实际发布密钥。
+
+## 从当前工作树构建本地候选
+
+```sh
+make candidate
+cd "$CANDIDATE_DIR"
+shasum -a 256 -c SHA256SUMS
+```
+
+将 CANDIDATE_DIR 设置为上条命令成功后输出的绝对目录。需要本机支持 OCI 导出的 Docker Buildx builder。可通过 BUILDX_BUILDER 选择受信的本机构建器。构建上下文只含对应平台的静态二进制。两个 scratch 镜像各只包含非 root Controller，Gateway、Collector 和 CLI 另外提供 Linux 二进制。标准镜像不含 fdbcli。
+
+命令取 Git 索引中的路径及未忽略的新文件，按工作树内容复制到私有临时目录。拒绝链接、非普通文件和输入变化。完成两种架构的 OCI 校验和完整扫描后，原子更名为 dist/candidate-随机标识，保留源码摘要清单 SOURCE、SHA256SUMS、两份 OCI、八个二进制、四份 SBOM 和 security 下的工具版本与检查计数。任何一步失败均不生成可用候选，不覆盖旧目录。没有签名或推送。仅可信的干净提交可进入上面的签名流程。
+
+govulncheck 默认使用 [Go 公共漏洞库](https://go.dev/doc/security/vuln/database)。若直连中断，可以用 `GOVULNDB=https://storage.googleapis.com/go-vulndb make candidate` 指定 [Go 项目公布的存储地址](https://go.googlesource.com/vuln.git/+/ed8b8d54f3eaef31dc89ec8c104f41e765098e17/README.md)。禁止自定义其他来源，缺少数据库时间时拒绝出具候选。复核 security/toolchain 中的 Go 和 Trivy 数据时间，未发现可达漏洞并不代替生产安全复核。

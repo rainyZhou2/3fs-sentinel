@@ -31,6 +31,8 @@ jobs:
           make integration KUBEBUILDER_ASSETS="$assets"
       - name: Synthetic scale check
         run: go run ./test/scale -iterations 2 -soak 1s
+      - name: Verify full position coverage and maintenance replay
+        run: make scale-full
       - name: Verify offline image contents
         run: |
           builder=$(docker buildx create --driver docker-container \

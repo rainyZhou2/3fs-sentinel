@@ -8,7 +8,7 @@ PROTOC_GEN_GO_GRPC := $(BIN_DIR)/protoc-gen-go-grpc
 ARCH ?= $(shell go env GOARCH)
 HELM ?= helm
 
-.PHONY: verify vet integration chart-test scale linux
+.PHONY: verify vet integration chart-test scale scale-full linux
 all: test build
 
 verify: vet test race build chart-test acceptance-tests
@@ -21,7 +21,7 @@ vet:
 
 integration:
 	@test -x "$(KUBEBUILDER_ASSETS)/kube-apiserver" && test -x "$(KUBEBUILDER_ASSETS)/etcd" || { echo "Set KUBEBUILDER_ASSETS to the isolated envtest binary directory"; exit 1; }
-	@KUBEBUILDER_ASSETS="$(KUBEBUILDER_ASSETS)" go test -mod=readonly -tags=integration -count=1 -timeout=6m ./test/integration ./internal/cli
+	@HELM="$(HELM)" KUBEBUILDER_ASSETS="$(KUBEBUILDER_ASSETS)" go test -mod=readonly -tags=integration -count=1 -timeout=6m ./test/integration ./internal/cli ./internal/collector ./test/ha
 
 chart-test:
 	@HELM="$(HELM)" sh deploy/charts/3fsrf/tests/render.sh
@@ -29,11 +29,15 @@ chart-test:
 scale:
 	@go run ./test/scale -iterations 20 -soak 5s
 
+scale-full:
+	@go test -mod=readonly -timeout 5m ./test/scale -run '^$$' -bench '^BenchmarkFullMaintenanceReplay$$' -benchtime 1x -count=1
+
 linux:
 	@case "$(ARCH)" in amd64|arm64) ;; *) exit 2 ;; esac
 	@mkdir -p dist/linux-$(ARCH)
 	@CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) go build -mod=readonly -trimpath -buildvcs=false -o dist/linux-$(ARCH)/3fsrfd ./cmd/controller
 	@CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) go build -mod=readonly -trimpath -buildvcs=false -o dist/linux-$(ARCH)/3fsrf-admin-gateway ./cmd/admin-gateway
+	@CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) go build -mod=readonly -trimpath -buildvcs=false -o dist/linux-$(ARCH)/3fsrf-collector ./cmd/3fsrf-collector
 	@CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) go build -mod=readonly -trimpath -buildvcs=false -o dist/linux-$(ARCH)/3fsrctl ./cmd/3fsrctl
 
 generate:
@@ -57,12 +61,20 @@ build:
 	@mkdir -p $(BIN_DIR)
 	@go build -trimpath -o $(BIN_DIR)/3fsrfd ./cmd/controller
 	@go build -trimpath -o $(BIN_DIR)/3fsrf-admin-gateway ./cmd/admin-gateway
+	@go build -trimpath -o $(BIN_DIR)/3fsrf-collector ./cmd/3fsrf-collector
 	@go build -trimpath -o $(BIN_DIR)/3fsrctl ./cmd/3fsrctl
 
 clean:
 	@rm -rf $(BIN_DIR) coverage.out
 
-.PHONY: oci
+.PHONY: oci candidate clickhouse-integration
+candidate:
+	@python3 test/packaging/candidate.py
+
+clickhouse-integration:
+	@python3 test/clickhouse/run.py
+	@python3 test/clickhouse/run.py --full
+
 oci: linux
 	@docker buildx build --network=none --platform=linux/$(ARCH) --provenance=false --output=type=oci,dest=dist/3fsrfd-$(ARCH).oci.tar -f deploy/Containerfile dist/linux-$(ARCH)
 	@python3 test/packaging/verify_oci.py $(ARCH)
