@@ -10,6 +10,7 @@ import (
 	"github.com/3fsrf/3fs-reliability-fabric/internal/analyzer/recovery"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/graph"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/model"
+	"github.com/3fsrf/3fs-reliability-fabric/internal/planner"
 	"github.com/3fsrf/3fs-reliability-fabric/pkg/artifact"
 	"github.com/spf13/cobra"
 	strict "sigs.k8s.io/json"
@@ -62,14 +63,14 @@ func labCommand() *cobra.Command {
 		}
 		ctx, cancel := context.WithTimeout(cmd.Context(), 2*time.Minute)
 		defer cancel()
-		report, err := evaluateRecovery(ctx, trace, g, m, p)
+		report, err := evaluateRecovery(ctx, trace, g, m, p, nil)
 		if err != nil {
 			return err
 		}
 		if err := printJSON(cmd, report); err != nil {
 			return err
 		}
-		if report.Within != report.Tasks || report.Compared == 0 {
+		if report.Compared != report.Tasks || report.Compared == 0 || report.Within != report.Intervals {
 			return exit(10, fmt.Errorf("missing outcome or recovery outside predicted interval"))
 		}
 		return nil
@@ -80,22 +81,18 @@ func labCommand() *cobra.Command {
 		c.Flags().StringVar(&input, "input", "", "baseline snapshot")
 		_ = c.MarkFlagRequired("input")
 	}
-	root.AddCommand(compare, measure, permissionsCommand(), verifyLabCommand(&policy), prepareCommand(&policy), calibrateCommand(&policy))
+	root.AddCommand(compare, measure, permissionsCommand(), verifyLabCommand(&policy), prepareCommand(&policy), receiptCommand(&policy), calibrateCommand(&policy))
 	return root
 }
 
 type recoveryObservation struct {
-	TraceHash      string                 `json:"traceHash"`
+	calibration.RecoveryScore
 	LastCompletion time.Time              `json:"lastCompletion"`
-	Hash           string                 `json:"snapshotHash"`
-	Tasks          int                    `json:"tasks"`
-	Compared       int                    `json:"compared"`
-	Within         int                    `json:"withinInterval"`
 	Elapsed        map[string]float64     `json:"elapsedSeconds"`
 	Estimates      []model.RecoveryResult `json:"estimates"`
 }
 
-func evaluateRecovery(ctx context.Context, trace string, g *graph.Graph, m artifact.Manifest, p model.Policy) (recoveryObservation, error) {
+func evaluateRecovery(ctx context.Context, trace string, g *graph.Graph, m artifact.Manifest, p model.Policy, toleranceNanos *int64) (recoveryObservation, error) {
 	s := g.Snapshot()
 	raw, err := readInput(trace, 1<<20, false)
 	if err != nil {
@@ -113,7 +110,7 @@ func evaluateRecovery(ctx context.Context, trace string, g *graph.Graph, m artif
 	if issues, err := strict.UnmarshalStrict(raw, &v); err != nil || len(issues) > 0 || v.Version != "v1" || v.Hash != m.ContentHash || len(v.Completed) == 0 || len(v.Completed) > 1024 {
 		return recoveryObservation{}, exit(2, fmt.Errorf("invalid trace or snapshot binding"))
 	}
-	if !m.Complete || s.ConfigChangedDuringCapture || s.Stale(s.CreatedAt) || s.CreatedAt.After(time.Now()) || len(s.MissingData) > 0 {
+	if !m.Complete || s.ConfigChangedDuringCapture || s.Stale(s.CreatedAt) || !s.CreatedAt.Before(planner.ValidUntil(s, p)) || s.CreatedAt.After(time.Now()) || len(s.MissingData) > 0 {
 		return recoveryObservation{}, exit(4, fmt.Errorf("incomplete recovery snapshot"))
 	}
 
@@ -139,18 +136,14 @@ func evaluateRecovery(ctx context.Context, trace string, g *graph.Graph, m artif
 		if c.End.After(latest) {
 			latest = c.End
 		}
-		durations[c.ID] = c.End.Sub(c.Sample).Seconds()
-	}
-	compared, within := 0, 0
-	for _, e := range estimates {
-		elapsed, ok := durations[e.TaskID]
-		if !ok || !e.RecoverySeconds.Known {
-			continue
+		elapsed := c.End.Sub(c.Sample)
+		if !c.Sample.Add(elapsed).Equal(c.End) {
+			return recoveryObservation{}, exit(2, fmt.Errorf("completion duration outside time range"))
 		}
-		compared++
-		if elapsed >= e.RecoverySeconds.Lower && elapsed <= e.RecoverySeconds.Upper {
-			within++
-		}
+		durations[c.ID] = elapsed.Seconds()
 	}
-	return recoveryObservation{TraceHash: fmt.Sprintf("sha256:%x", sha256.Sum256(raw)), LastCompletion: latest, Hash: m.ContentHash, Tasks: len(estimates), Compared: compared, Within: within, Elapsed: durations, Estimates: estimates}, nil
+	score := calibration.ScoreRecovery(estimates, durations, toleranceNanos)
+	score.TraceHash = fmt.Sprintf("sha256:%x", sha256.Sum256(raw))
+	score.Hash = m.ContentHash
+	return recoveryObservation{RecoveryScore: score, LastCompletion: latest, Elapsed: durations, Estimates: estimates}, nil
 }

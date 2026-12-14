@@ -71,7 +71,7 @@ func testClosedDrill(t *testing.T, base, post, during, rejoin *model.ClusterSnap
 		return string(runCLI(t, code, "lab", "calibrate", "--manifest", writePlan(t, labJSON(t, manifest))))
 	}
 	trace(2 * time.Second)
-	if out := run(0); !strings.Contains(out, `"recoveryHitRate": 1`) || !strings.Contains(out, d["rejoinedHash"].(string)) || !strings.Contains(out, `"meanAbsoluteErrorBps": 0`) {
+	if out := run(0); !strings.Contains(out, `"recoveryHitRate": null`) || !strings.Contains(out, `"withinToleranceRate": 1`) || !strings.Contains(out, `"precommitVerified": false`) || !strings.Contains(out, `"acceptancePassed": false`) || !strings.Contains(out, d["rejoinedHash"].(string)) || !strings.Contains(out, `"meanAbsoluteErrorBps": 0`) {
 		t.Fatal(out)
 	}
 	manifest["maxReadMAEBps"] = 10

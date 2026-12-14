@@ -2,9 +2,9 @@ package cli
 
 import (
 	"context"
+	"crypto/ed25519"
 	"fmt"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -12,7 +12,6 @@ import (
 	"github.com/3fsrf/3fs-reliability-fabric/internal/analyzer/calibration"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/lab"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/model"
-	"github.com/3fsrf/3fs-reliability-fabric/internal/planner"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/simulator"
 	"github.com/3fsrf/3fs-reliability-fabric/pkg/artifact"
 	"github.com/spf13/cobra"
@@ -20,13 +19,15 @@ import (
 )
 
 type drillManifest struct {
-	Release    string      `json:"release,omitempty"`
-	Version    string      `json:"version"`
-	MaxReadMAE *float64    `json:"maxReadMAEBps"`
-	MinHitRate *float64    `json:"minRecoveryHitRate"`
-	Cases      []drillCase `json:"cases"`
+	PointToleranceNanos *int64      `json:"pointToleranceNanos,omitempty"`
+	Release             string      `json:"release,omitempty"`
+	Version             string      `json:"version"`
+	MaxReadMAE          *float64    `json:"maxReadMAEBps"`
+	MinHitRate          *float64    `json:"minRecoveryHitRate"`
+	Cases               []drillCase `json:"cases"`
 }
 type drillCase struct {
+	Receipt      string    `json:"receipt,omitempty"`
 	RecoveryHash string    `json:"recoveryHash,omitempty"`
 	TraceHash    string    `json:"traceHash,omitempty"`
 	Rejoined     string    `json:"rejoined,omitempty"`
@@ -50,8 +51,8 @@ func readDrills(path string) (drillManifest, error) {
 	if err != nil {
 		return m, err
 	}
-	if issues, err := strict.UnmarshalStrict(raw, &m); err != nil || len(issues) > 0 || m.Version != "v1" && m.Version != "v2" || m.Version == "v1" && m.Release != "" || len(m.Cases) == 0 || len(m.Cases) > 64 || m.MaxReadMAE == nil || *m.MaxReadMAE < 0 || m.MinHitRate != nil && (*m.MinHitRate < 0 || *m.MinHitRate > 1) {
-		return m, fmt.Errorf("expected v1/v2 manifest with 1..64 drills, non-negative maxReadMAEBps and optional minRecoveryHitRate in [0,1]")
+	if issues, err := strict.UnmarshalStrict(raw, &m); err != nil || len(issues) > 0 || m.Version != "v1" && m.Version != "v2" && m.Version != "v3" || m.Version == "v1" && (m.Release != "" || m.PointToleranceNanos != nil) || len(m.Cases) == 0 || len(m.Cases) > 64 || m.MaxReadMAE == nil || *m.MaxReadMAE < 0 || m.MinHitRate != nil && (*m.MinHitRate < 0 || *m.MinHitRate > 1) {
+		return m, fmt.Errorf("expected v1/v2/v3 manifest with 1..64 drills, non-negative maxReadMAEBps and optional minRecoveryHitRate in [0,1]")
 	}
 	ids := map[string]bool{}
 	events := map[time.Time]bool{}
@@ -68,6 +69,9 @@ func readDrills(path string) (drillManifest, error) {
 		paths := []*string{&d.Baseline, &d.Analysis, &d.Observed}
 		if d.Rejoined != "" {
 			paths = append(paths, &d.Rejoined)
+		}
+		if d.Receipt != "" {
+			paths = append(paths, &d.Receipt)
 		}
 		if d.Prediction != "" {
 			paths = append(paths, &d.Prediction)
@@ -87,22 +91,43 @@ func readDrills(path string) (drillManifest, error) {
 	return m, nil
 }
 
+type drillScoring struct {
+	key       ed25519.PublicKey
+	backtest  bool
+	tolerance *int64
+}
+
 func calibrateCommand(policy *string) *cobra.Command {
-	var path string
+	var path, keyFile string
+	var backtest bool
 	cmd := &cobra.Command{Use: "calibrate", Short: "Replay pinned predictions and score observed drills by fault and workload", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		m, err := readDrills(path)
 		if err != nil {
 			return exit(2, err)
 		}
+		run := drillScoring{backtest: backtest, tolerance: m.PointToleranceNanos}
+		if cmd.Flags().Changed("receipt-key") {
+			if m.Version != "v3" {
+				return exit(2, fmt.Errorf("--receipt-key requires a v3 manifest"))
+			}
+			run.key, err = readReceiptKey(keyFile)
+			if err != nil {
+				return exit(2, err)
+			}
+		}
+		if m.Version != "v3" && m.MinHitRate != nil {
+			// Legacy thresholds compared equal bounds exactly.
+			run.tolerance = new(int64)
+		}
 		ctx, cancel := context.WithTimeout(cmd.Context(), 10*time.Minute)
 		defer cancel()
-		report := calibration.Report{EvidenceVersion: m.Version, Release: m.Release, Version: simulator.Version, MaxReadMAE: *m.MaxReadMAE, MinHitRate: m.MinHitRate}
+		report := calibration.Report{BacktestOnly: backtest, PointToleranceNanos: run.tolerance, EvidenceVersion: m.Version, Release: m.Release, Version: simulator.Version, MaxReadMAE: *m.MaxReadMAE, MinHitRate: m.MinHitRate}
 		seen := map[string]bool{}
 		for _, d := range m.Cases {
 			if err := ctx.Err(); err != nil {
 				return exit(4, err)
 			}
-			trial, cluster, hash, err := scoreDrill(ctx, d, *policy, m.criteria(d))
+			trial, cluster, hash, err := run.scoreDrill(ctx, d, *policy, m.criteria(d))
 			if err != nil {
 				return err
 			}
@@ -129,17 +154,25 @@ func calibrateCommand(policy *string) *cobra.Command {
 		if err := printJSON(cmd, report); err != nil {
 			return err
 		}
+		if backtest {
+			return exit(10, fmt.Errorf("historical backtest is ineligible for acceptance"))
+		}
+		if m.Version == "v3" && !report.PrecommitVerified {
+			return exit(10, fmt.Errorf("missing independent precommit receipt or trusted public key"))
+		}
 		if !report.Passed {
 			return exit(10, fmt.Errorf("insufficient evidence or calibration thresholds not met"))
 		}
 		return nil
 	}}
-	cmd.Flags().StringVar(&path, "manifest", "", "v1 or v2 JSON with evidence paths and acceptance thresholds")
+	cmd.Flags().StringVar(&keyFile, "receipt-key", "", "trusted auditor Ed25519 public key in PKIX PEM format")
+	cmd.Flags().BoolVar(&backtest, "backtest", false, "include blocked historical forecasts for analysis only, never pass acceptance")
+	cmd.Flags().StringVar(&path, "manifest", "", "v1, v2 or v3 JSON with evidence paths and acceptance thresholds")
 	_ = cmd.MarkFlagRequired("manifest")
 	return cmd
 }
 
-func scoreDrill(ctx context.Context, d drillCase, policy string, criteria *drillCriteria) (calibration.Trial, string, string, error) {
+func (run drillScoring) scoreDrill(ctx context.Context, d drillCase, policy string, criteria *drillCriteria) (calibration.Trial, string, string, error) {
 	t := calibration.Trial{ID: d.ID, Workload: d.Workload, EventAt: d.Event, AnalysisHash: d.AnalysisHash, ObservedHash: d.ObservedHash}
 	s, m, p, g, err := loadGraph(d.Baseline, policy)
 	if err != nil {
@@ -167,31 +200,42 @@ func scoreDrill(ctx context.Context, d drillCase, policy string, criteria *drill
 	default:
 		return t, "", "", exit(4, fmt.Errorf("unsupported drill action"))
 	}
+	t.Blocked = !analysis.FeasibleByModel
+	if t.Blocked {
+		for _, check := range analysis.Checks {
+			if check.Status != "Pass" && check.Status != "NotApplicable" {
+				t.BlockedReasons = append(t.BlockedReasons, check.Reasons...)
+			}
+		}
+	}
+	t.ReceiptStatus = "LegacyUnverified"
 	if d.Prediction != "" {
-		raw, err := readInput(d.Prediction, 65536, false)
+		rec, digest, err := verifyPrediction(ctx, d.Prediction, criteria, g, p, analysis, am.ContentHash)
 		if err != nil {
-			return t, "", "", exit(2, err)
+			return t, "", "", err
 		}
-		var rec forecast
-		version := "v1"
-		if criteria != nil {
-			version = "v2"
-		}
-		if issues, err := strict.UnmarshalStrict(raw, &rec); err != nil || len(issues) != 0 || rec.Version != version || !reflect.DeepEqual(rec.Criteria, criteria) || rec.Action.Validate() != nil || rec.BaselineHash != m.ContentHash || rec.AnalysisHash != am.ContentHash || rec.PolicyHash != h || rec.Cluster != s.ClusterID || rec.SimulatorVersion != analysis.SimulatorVersion || rec.Action.Type != a.Type || rec.Action.ResourceID != a.ResourceID || rec.Feasible != analysis.FeasibleByModel {
-			return t, "", "", exit(3, fmt.Errorf("prediction record differs from replay"))
-		}
-		if rec.PreparedAt.Before(s.CreatedAt) || !rec.PreparedAt.Before(d.Event) || !rec.ValidUntil.Equal(planner.ValidUntil(s, p)) || !d.Event.Before(rec.ValidUntil) {
+		if !rec.PreparedAt.Before(d.Event) || !d.Event.Before(rec.ValidUntil) {
 			return t, "", "", exit(4, fmt.Errorf("event outside recorded prediction interval"))
 		}
-		if criteria != nil {
-			if !rec.Feasible {
-				return t, "", "", exit(4, fmt.Errorf("forecast failed guardrails"))
-			}
-			if err := verifyStage(ctx, "baseline", g, p, m.ContentHash, criteria.Release); err != nil {
-				return t, "", "", err
+		t.PreparedAt = &rec.PreparedAt
+		if rec.Version == "v3" {
+			switch {
+			case d.Receipt == "":
+				t.ReceiptStatus = "MissingReceipt"
+			case len(run.key) == 0:
+				t.ReceiptStatus = "MissingTrustRoot"
+			default:
+				signed, err := verifyReceipt(d.Receipt, digest, run.key, rec.PreparedAt, d.Event)
+				if err != nil {
+					return t, "", "", err
+				}
+				t.ReceiptIssuedAt, t.ReceiptKeyHash = &signed.IssuedAt, signed.KeyHash
+				t.PrecommitVerified, t.ReceiptStatus = true, "Verified"
 			}
 		}
-		t.PreparedAt = &rec.PreparedAt
+	}
+	if t.Blocked && !run.backtest {
+		return t, "", "", exit(4, fmt.Errorf("forecast failed guardrails (use --backtest only for historical events)"))
 	}
 	post, n, _, observed, err := loadGraph(d.Observed, "")
 	if err != nil {
@@ -203,15 +247,25 @@ func scoreDrill(ctx context.Context, d drillCase, policy string, criteria *drill
 	if post.CreatedAt.After(time.Now()) {
 		return t, "", "", exit(4, fmt.Errorf("future drill observation"))
 	}
-	if criteria != nil {
-		if err := lab.CheckFaultTraffic(ctx, observed, p); err != nil {
-			return t, "", "", exit(4, fmt.Errorf("post-event counters: %w", err))
-		}
-	}
 	prediction := analysis.Candidate.Redirection
 	t.Comparison, err = calibration.CompareProjection(ctx, g, observed, p, *prediction, d.Event)
 	if err != nil {
 		return t, "", "", exit(4, err)
+	}
+	if criteria != nil {
+		if post.Capabilities.Release != criteria.Release {
+			return t, "", "", exit(4, fmt.Errorf("post-event release mismatch"))
+		}
+		if err := lab.CheckFaultTraffic(ctx, observed, p); err != nil {
+			if ctx.Err() != nil {
+				return t, "", "", exit(4, ctx.Err())
+			}
+			t.Comparison.Limitations = append(t.Comparison.Limitations, "post-event counters: "+err.Error())
+			for i := range t.Comparison.Models {
+				t.Comparison.Models[i].Compared = 0
+				t.Comparison.Models[i].MAE = nil
+			}
+		}
 	}
 	if d.Recovery != "" {
 		during, meta, _, rg, err := loadGraph(d.Recovery, "")
@@ -226,7 +280,7 @@ func scoreDrill(ctx context.Context, d drillCase, policy string, criteria *drill
 				return t, "", "", exit(4, fmt.Errorf("recovery unrelated to predicted failure"))
 			}
 		}
-		result, err := evaluateRecovery(ctx, d.Trace, rg, meta, p)
+		result, err := evaluateRecovery(ctx, d.Trace, rg, meta, p, run.tolerance)
 		if err != nil {
 			return t, "", "", err
 		}
@@ -236,7 +290,7 @@ func scoreDrill(ctx context.Context, d drillCase, policy string, criteria *drill
 			}
 			t.RejoinedHash = d.RejoinedHash
 		}
-		t.Recovery = &calibration.RecoveryScore{Hash: result.Hash, TraceHash: result.TraceHash, Tasks: result.Tasks, Compared: result.Compared, Within: result.Within}
+		t.Recovery = &result.RecoveryScore
 	}
 	return t, s.ClusterID, h, nil
 }

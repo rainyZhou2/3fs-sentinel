@@ -74,8 +74,10 @@ func prepareCommand(policy *string) *cobra.Command {
 		if err != nil {
 			return exit(4, err)
 		}
+		validUntil := planner.ValidUntil(s, p)
 		if criteria != nil {
-			if err := verifyStage(ctx, "baseline", g, p, m.ContentHash, criteria.Release); err != nil {
+			validUntil, err = verifyStage(ctx, "baseline", g, p, m.ContentHash, criteria.Release)
+			if err != nil {
 				return err
 			}
 		} else {
@@ -110,12 +112,12 @@ func prepareCommand(policy *string) *cobra.Command {
 			return err
 		}
 		now := time.Now().UTC()
-		if !current || !now.Before(planner.ValidUntil(s, p)) {
+		if !current || !now.Before(validUntil) {
 			return exit(10, fmt.Errorf("baseline expired, changed or no longer ready"))
 		}
-		record := forecast{Version: "v1", Cluster: cluster, PreparedAt: now, ValidUntil: planner.ValidUntil(s, p), BaselineHash: m.ContentHash, AnalysisHash: meta.ContentHash, PolicyHash: in.PolicyHash, SimulatorVersion: in.SimulatorVersion, Action: action, Feasible: prediction.FeasibleByModel}
+		record := forecast{Version: "v1", Cluster: cluster, PreparedAt: now, ValidUntil: validUntil, BaselineHash: m.ContentHash, AnalysisHash: meta.ContentHash, PolicyHash: in.PolicyHash, SimulatorVersion: in.SimulatorVersion, Action: action, Feasible: prediction.FeasibleByModel}
 		if criteria != nil {
-			record.Version, record.Criteria = "v2", criteria
+			record.Version, record.Criteria = criteria.Version, criteria
 		}
 		data, err := json.MarshalIndent(record, "", "  ")
 		if err != nil {
@@ -135,7 +137,7 @@ func prepareCommand(policy *string) *cobra.Command {
 		}
 		return nil
 	}}
-	cmd.Flags().StringVar(&criteriaFile, "criteria", "", "v2 trial criteria pinned before the event")
+	cmd.Flags().StringVar(&criteriaFile, "criteria", "", "v2 or v3 trial criteria pinned before the event")
 	cmd.Flags().StringVar(&server, "server", "", "controller HTTPS endpoint")
 	cmd.Flags().StringVar(&token, "token-file", "", "protected bearer token file")
 	cmd.Flags().StringVar(&cluster, "cluster", "", "3FS cluster ID")

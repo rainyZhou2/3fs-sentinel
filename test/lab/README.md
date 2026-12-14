@@ -32,7 +32,7 @@ bin/3fsrctl lab recovery --input "$DURING" --trace "$TRACE" --policy test/lab/po
 ```
 
 - compare 核对从 Serving 转出的 Target、受影响链和命中数，单列链版本变化。分别报告 uniform、proportional 的可比样本数和预测读流量上界相对实测读流量（含后台）的平均绝对误差，单位 B/s。拓扑变化、并发恢复、故障集合不符和窗口不足会产生限制及退出码 10。结果不能证明因果关系。退出 0 表示完成对照，误差是否可接受由事前确定的验收标准判断。
-- recovery 需要含在途任务的快照和独立完成记录。下列字段为格式示意，替换为实际值。snapshotHash 来自该快照的 contentHash。sampledAt 须在采集区间内，有在线进度时须等于证据采样时间。一个任务一条记录，最多 1,024 条，文件上限 1 MiB。缺失、估计未知或实测耗时在区间外返回 10。
+- recovery 需要含在途任务的快照和独立完成记录。下列字段为格式示意，替换为实际值。snapshotHash 来自该快照的 contentHash。sampledAt 须在采集区间内，有在线进度时须等于证据采样时间。一个任务一条记录，最多 1,024 条，文件上限 1 MiB。缺失、估计未知或实测耗时在非退化区间外返回 10。点预测只输出误差，单独运行 recovery 没有事前容差，退出 0 只表示完成测量。
 
 ```json
 {"version":"v1","snapshotHash":"sha256:<64 hex>","completed":[{"taskId":"<task>","sampledAt":"<RFC3339>","completedAt":"<RFC3339>"}]}
@@ -40,7 +40,9 @@ bin/3fsrctl lab recovery --input "$DURING" --trace "$TRACE" --policy test/lab/po
 
 每次留存退出码、两个输入摘要、策略版本、输出及所有未覆盖样本。按故障域和负载分组汇总覆盖率、误差分布和区间命中率。另需用真实硬件计数器、训练作业映射和 Checkpoint 记录独立核对设备健康、业务影响与 SLO。[Linux 采集器](../../deploy/collector/README.md)可提供设备和同步证据，验收阈值由现场事前确定。
 
-## 事前预测与批量验收
+## 事前预测与批量回放
+
+新演练的正式验收请使用下文的 [v3 事前回执](#v3-事前回执)。本节 v1 和下文 v2 仅用于兼容回放。
 
 先准备一个可恢复、有独立管理入口的隔离集群，使用可丢弃的副本数据。事前登记值班人、变更审批、目标与故障域、负载、时钟偏差上限、可接受的读流量误差、恢复区间命中率及中止条件。记录版本、策略文件、基线、预测摘要和外部审计时间。生产环境和唯一数据副本不得用于故障演练。停止条件、故障解除、数据一致性核查和清理由独立的演练流程负责。
 
@@ -87,7 +89,7 @@ bin/3fsrctl lab calibrate --manifest "$MANIFEST" --policy "$POLICY" >"$REPORT"
 
 - 清单上限 1 MiB，每次 1 至 64 个事件，处理预算 10 分钟。每次只评估一个集群、同一策略修订。拒绝重复事件 ID、时间和快照。预测必须绑定基线并能逐字节复现规范化内容，支持一次单资源故障或一次 EvaluateMaintenance。历史数据允许省略 `prediction`，报告中不含 `preparedAt`，不能证明预测先于事件。即便有记录，本地哈希和时间也不能替代独立审计。
 - 每组按故障类型和负载分别报告每种模型的可比 Target 窗口数与加权绝对误差均值，单位 B/s。按可比窗口计权。故障集合不匹配、位置漂移、窗口不足等情况保留逐次原因并拒绝通过。链版本变化单列。不得把结果解读为根因准确率。
-- `recovery` 与 `trace` 同时提供或同时省略。恢复观测须在故障观测结束后，位置一致，任务目的 Target 须属于预测失败集合。使用上文的实际完成时间格式。设置 `minRecoveryHitRate` 时每个事件都须提供恢复证据。命中率以可对照任务为分母，证据不全阻断，无样本显示 null。只考核读流量时可省略该阈值。
+- `recovery` 与 `trace` 同时提供或同时省略。恢复观测须在故障观测结束后，位置一致，任务目的 Target 须属于预测失败集合。使用上文的实际完成时间格式。设置 `minRecoveryHitRate` 时每个事件都须提供恢复证据。区间命中率仅以可比区间任务为分母，点预测单独统计。证据不全阻断，无区间时显示 null。只考核读流量时可省略该阈值。
 - 退出 0 表示所给样本满足所选门槛。退出 10 保留报告和未通过原因。退出 2、3、4、5 分别排查参数、证据完整性、分析条件和在线请求。结果用于调整测量与策略并安排复测。系统不会自动覆盖策略、向 3FS 注入故障或改变训练流量。
 
 ## 本机复测
@@ -164,4 +166,37 @@ bin/3fsrctl lab prepare Node "$NODE_ID" --criteria "$CRITERIA" --policy "$POLICY
 }
 ```
 
-v2 要求阈值、版本、负载、事件 ID 与事前记录一致，预测通过模型约束，故障期保留可比的存活位置流量。恢复快照须有实测进度和可估算的任务。最后一次观测必须晚于所有完成记录，物理位置一致、全部 Target 恢复 Serving、无遗留恢复任务、探针和诊断通过。链版本变化单独统计，不允许使用校准结果继续执行后续维护。报告的命中率只覆盖所提交的任务和事件。跨事件存在选择偏差或无法取得完整样本时，须另外记录。v1 保留历史兼容性，不能用于出具 v2 闭环结论。
+v2 要求阈值、版本、负载、事件 ID 与事前记录一致，预测通过模型约束，故障期保留可比的存活位置流量。恢复快照须有实测进度和可估算的任务。最后一次观测必须晚于所有完成记录，物理位置一致、全部 Target 恢复 Serving、无遗留恢复任务、探针和诊断通过。链版本变化单独统计，不允许使用校准结果继续执行后续维护。报告的命中率只覆盖所提交的任务和事件。跨事件存在选择偏差或无法取得完整样本时，须另外记录。v1 和 v2 即使本地门槛通过也没有经核验的事前回执。
+
+## v3 事前回执
+
+在审批演练方案时按计量系统的分辨率与误差确定点预测容差。以下示意值为 1 毫秒，单位为纳秒，须填非负 int64 整数。用受控副本分别向演练方和独立审计方提供同一份 criteria。
+
+```json
+{"version":"v3","id":"isolation-01","workload":"checkpoint","release":"e23f2af","maxReadMAEBps":1000000,"minRecoveryHitRate":0.9,"pointToleranceNanos":1000000}
+```
+
+1. 演练方按 v2 的 `lab prepare --criteria` 命令使用上述 v3 文件，保存新目录。发布和核验都取基线、测量预算、探针与现场检查中最早的有效期。禁止使用过期目录或重写旧预测的时间。
+2. 独立审计方在可信时钟环境中核对集群、目标、动作、事件 ID、负载、外部审批和版本。从密钥管理系统取得仅限本人读取的独立 Ed25519 PKCS#8 PEM 私钥文件，权限 0400 或 0600。不得把私钥拷入演练目录、日志、代码或 Controller。签发命令按独立的策略与 criteria 重算预测，拒绝已阻断、已过期或不一致的结果。保存回执及签发日志到受控审计存储。
+3. 仅在外部授权和所有现场条件满足后由现场系统管理事件。把 v2 清单升级为 `"version":"v3"`，顶层加 `"pointToleranceNanos":1000000`，每项 case 加 `"receipt":"run-01/receipt.json"`。其余字段和四阶段观测要求沿用 v2。按独立现场日志填写实际 `eventAt`。
+4. 复核方从独立信任渠道取得审计方 Ed25519 公钥文件，采用 PKIX PEM 格式。明确指定该文件，禁止用演练材料附送的任意公钥替代信任配置。每批验证同一签发公钥，轮换密钥时按密钥拆批，保留受信历史公钥和撤销记录。
+
+```sh
+# 事件前，独立审计身份执行。回执使用新文件。
+umask 077
+bin/3fsrctl lab receipt --drill "$DRILL" --criteria "$APPROVED_CRITERIA" \
+  --policy "$POLICY" --signing-key "$AUDITOR_KEY" > "$RECEIPT"
+
+# 事件与恢复结束后，复核方执行。
+bin/3fsrctl lab calibrate --manifest "$MANIFEST" --policy "$POLICY" \
+  --receipt-key "$AUDITOR_PUBLIC_KEY" > "$REPORT"
+```
+
+签名覆盖版本、`prediction.json` 原始字节 SHA-256（含换行）、Ed25519 原始公钥 SHA-256 和签发时刻，绑定预测中的事件 ID、负载、发布版本、集群、故障动作、基线、模型、策略、分析包摘要、全部阈值和时间窗。时间须满足 `preparedAt ≤ issuedAt < eventAt < validUntil`。实测事件时间、恢复结果和任务完成记录需独立留存及核对。签名无法证明现场事件发生、时钟正确、审计人独立或样本齐全。
+
+- 只有 v3 的 `acceptancePassed=true` 表示本批样本满足独立登记和校准条件。不能据此审批、执行变更或宣称性能通过。回执或信任公钥未提供时保留误差及 `MissingReceipt` 或 `MissingTrustRoot`，`precommitVerified=false`，退出 10。摘要、签名或公钥不符退出 3，签发时序不符退出 4。已提供文件但无法读取时退出 2。
+- `pointErrors` 按任务记录预测减实测、绝对误差及绝对误差除以实测秒数。实测必须严格为正。每组 `pointSummary` 按任务汇总样本量、平均绝对误差、平均绝对相对误差（小数）、平均有符号偏差和绝对误差 P50/P95（升序第 ⌈样本数 × 分位⌉ 项）。时间误差以秒表示。绝对误差四舍五入到纳秒后不超过约定容差计为合格。2 秒预测、2.001 秒实测在 1 毫秒容差内，不计入任何区间。
+- 只有模型给出已知方法、置信度和不同上下界的秒数估计，才进入区间统计。各组区间覆盖率 `recoveryHitRate` 和点预测合格率 `withinToleranceRate` 分别与 `minRecoveryHitRate` 比较。两类均有样本时必须分别达标。缺项见 `unscoredTasks`，不允许跳过缺项验收。
+- 已发生事故可用 `lab calibrate --backtest --manifest "$MANIFEST" --policy "$POLICY"`。模型受阻和未受阻样本按 `blockedByModel` 分组，报告 `blockedReasons`、可评分次数 `scored`、不可评分次数 `incomplete` 和逐例 `comparison.limitations`。仍须核验故障集合、位置、窗口和幸存位置数据。正常完成回测也退出 10，`backtestOnly=true`，`passed=false`、`acceptancePassed=false`。常规模式拒绝受阻预测。
+
+**升级与回滚**　v1/v2 的 `passed` 和退出 0 只表达本地门槛结果，`receiptStatus=LegacyUnverified`、`acceptancePassed=false`。旧清单指定恢复门槛时单独用零容差回放点预测。消费报告时先核对版本和 `acceptancePassed`，不要只看退出码。回滚时保留原始材料、公钥与配套的模拟器和 CLI，在匹配版本上只读重放。旧版 CLI 不识别 v3，不能通过删字段把历史样本升级为正式验收。无需数据库、集群权限或部署变更。

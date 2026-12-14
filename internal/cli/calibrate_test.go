@@ -74,7 +74,7 @@ func TestCalibrateEvidence(t *testing.T) {
 		return writePlan(t, string(data))
 	}
 	a["recovery"], a["trace"] = during, trace(2*time.Second)
-	if out := run(0); !strings.Contains(out, `"recoveryHitRate": 1`) {
+	if out := run(0); !strings.Contains(out, `"recoveryHitRate": null`) || !strings.Contains(out, `"withinToleranceRate": 1`) || !strings.Contains(out, `"precommitVerified": false`) || !strings.Contains(out, `"acceptancePassed": false`) {
 		t.Fatal(out)
 	}
 	a["trace"] = trace(15 * time.Second)

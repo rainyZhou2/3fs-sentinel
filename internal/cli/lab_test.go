@@ -64,10 +64,21 @@ func TestLabRecovery(t *testing.T) {
 		trace := fmt.Sprintf(`{"version":"v1","snapshotHash":%q,"completed":[{"taskId":%q,"sampledAt":%q,"completedAt":%q}]}`, hash, id, at.Format(time.RFC3339), at.Add(time.Duration(sec)*time.Second).Format(time.RFC3339))
 		return string(runCLI(t, code, "lab", "recovery", "--input", dir, "--trace", writePlan(t, trace)))
 	}
-	if out := run(0, m.Hash, "t", 2); !strings.Contains(out, `"withinInterval": 1`) {
+	if out := run(0, m.Hash, "t", 2); !strings.Contains(out, `"withinInterval": 0`) || !strings.Contains(out, `"meanAbsoluteErrorSeconds": 0`) || !strings.Contains(out, `"recoveryHitRate": null`) {
 		t.Fatal(out)
 	}
-	run(10, m.Hash, "t", 8)
+	if out := run(0, m.Hash, "t", 8); !strings.Contains(out, `"biasSeconds": -6`) || !strings.Contains(out, `"withinToleranceRate": null`) || !strings.Contains(out, `"absoluteRelativeError": 0.75`) {
+		t.Fatal(out)
+	}
+	s.Recoveries[0].NetworkCapacityBPS.Lower = 50
+	pointDir := dir
+	var intervalHash string
+	dir, intervalHash = pinnedCapture(t, s)
+	if out := run(0, intervalHash, "t", 3); !strings.Contains(out, `"withinInterval": 1`) || !strings.Contains(out, `"recoveryHitRate": 1`) || strings.Contains(out, `"pointSummary"`) {
+		t.Fatal(out)
+	}
+	run(10, intervalHash, "t", 8)
+	dir = pointDir
 	run(2, "wrong", "t", 2)
 	run(2, m.Hash, "other", 2)
 	run(2, m.Hash, "t", -2)
