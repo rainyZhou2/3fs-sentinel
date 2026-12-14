@@ -20,6 +20,9 @@ func maintenanceCommand(verify bool) *cobra.Command {
 		if err := r.Validate(g); err != nil {
 			return exit(2, err)
 		}
+		if !verify && (r.RoleLimit == 0 || r.MaxRoleChains == 0) {
+			return exit(2, fmt.Errorf("role limit and role screening budget must be positive"))
+		}
 		in, err := maintenance.Baseline(s, m.ContentHash, p, s.CreatedAt)
 		if err != nil {
 			return exit(4, err)
@@ -69,6 +72,9 @@ func maintenanceCommand(verify bool) *cobra.Command {
 		cmd.Flags().StringVar(&r.Secondary, "secondary-node", "", "also test the concurrent loss of this node")
 		cmd.Flags().IntVar(&r.MaxBatch, "max-batch", r.MaxBatch, "maximum simultaneous maintenance nodes")
 		cmd.Flags().IntVar(&r.MaxEvaluations, "max-evaluations", r.MaxEvaluations, "simulation budget including stress and alternatives")
+		cmd.Flags().IntVar(&r.MaxRoleChains, "max-role-chains", maintenance.DefaultRoleBudget, "role conflicts to screen across all nodes (1..8192)")
+		cmd.Flags().IntVar(&r.RoleOffset, "role-offset", 0, "zero-based role conflict offset per blocked node")
+		cmd.Flags().IntVar(&r.RoleLimit, "role-limit", maintenance.DefaultRoleLimit, "role conflicts per blocked node to show (1..128)")
 	}
 	return cmd
 }

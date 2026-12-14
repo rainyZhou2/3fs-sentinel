@@ -14,14 +14,18 @@ import (
 )
 
 type Request struct {
-	Nodes                    []string
-	Secondary                string
-	MaxBatch, MaxEvaluations int
+	Nodes                                []string
+	Secondary                            string
+	MaxBatch, MaxEvaluations             int
+	MaxRoleChains, RoleOffset, RoleLimit int
 }
 
 func (r Request) Validate(g *graph.Graph) error {
 	if len(r.Nodes) == 0 || len(r.Nodes) > 64 || r.MaxBatch < 1 || r.MaxBatch > 64 || r.MaxEvaluations < 1 || r.MaxEvaluations > 512 {
 		return fmt.Errorf("expected 1..64 nodes, batch size 1..64 and 1..512 evaluations")
+	}
+	if r.MaxRoleChains < 0 || r.MaxRoleChains > 8192 || r.RoleOffset < 0 || r.RoleOffset > 1_000_000 || r.RoleLimit < 0 || r.RoleLimit > 128 {
+		return fmt.Errorf("invalid role analysis budget or page")
 	}
 	ids := slices.Clone(r.Nodes)
 	if r.Secondary != "" {
@@ -50,16 +54,20 @@ func Baseline(s *model.ClusterSnapshot, hash string, p model.Policy, at time.Tim
 }
 
 type Schedule struct {
-	SnapshotHash         string   `json:"snapshotHash"`
-	PolicyHash           string   `json:"policyHash"`
-	SimulatorVersion     string   `json:"simulatorVersion"`
-	Complete             bool     `json:"complete"`
-	Evaluations          int      `json:"evaluations"`
-	RequiresRevalidation bool     `json:"requiresRevalidation"`
-	Batches              []Batch  `json:"batches"`
-	Blocked              []Batch  `json:"blocked,omitempty"`
-	Deferred             []string `json:"budgetExhaustedNodes,omitempty"`
-	Splits               []Split  `json:"splits,omitempty"`
+	ScheduleHash         string    `json:"scheduleHash,omitempty"`
+	AssessedAt           time.Time `json:"assessedAt"`
+	ValidUntil           time.Time `json:"validUntil"`
+	ScreenedRoleChains   int       `json:"screenedRoleChains"`
+	SnapshotHash         string    `json:"snapshotHash"`
+	PolicyHash           string    `json:"policyHash"`
+	SimulatorVersion     string    `json:"simulatorVersion"`
+	Complete             bool      `json:"complete"`
+	Evaluations          int       `json:"evaluations"`
+	RequiresRevalidation bool      `json:"requiresRevalidation"`
+	Batches              []Batch   `json:"batches"`
+	Blocked              []Batch   `json:"blocked,omitempty"`
+	Deferred             []string  `json:"budgetExhaustedNodes,omitempty"`
+	Splits               []Split   `json:"splits,omitempty"`
 }
 
 type Split struct {
@@ -90,6 +98,14 @@ func Build(ctx context.Context, g *graph.Graph, in model.SimulationInput, r Requ
 	if err := r.Validate(g); err != nil {
 		return out, err
 	}
+	if r.RoleLimit == 0 {
+		r.RoleLimit = DefaultRoleLimit
+	}
+	if r.MaxRoleChains == 0 {
+		r.MaxRoleChains = DefaultRoleBudget
+	}
+	out.AssessedAt = g.Snapshot().CreatedAt
+	out.ValidUntil = planner.ValidUntil(g.Snapshot(), in.Policy)
 	nodes := slices.Sorted(slices.Values(r.Nodes))
 	evaluate := func(actions []model.Action) (model.AnalysisBundle, string, error) {
 		out.Evaluations++
@@ -151,19 +167,9 @@ func Build(ctx context.Context, g *graph.Graph, in model.SimulationInput, r Requ
 			}
 		} else {
 			if next.RoleRisks > 0 {
-				alt := roleAlternative(g, in.Policy, nodes[i], next.RoleRisks)
-				next.Alternative = &alt
-				if len(alt.Chains) > 0 && out.Evaluations < r.MaxEvaluations {
-					a, digest, err := evaluate([]model.Action{{Type: model.EvaluateChainCandidate, CandidateChains: alt.Chains}, {Type: model.FailNode, ResourceID: nodes[i]}})
-					if err != nil {
-						return out, err
-					}
-					alt.Hash = digest
-					alt.Checks = a.Checks
-					alt.Status = "ProjectionBlocked"
-					if a.FeasibleByModel {
-						alt.Status = "RequiresObservedPlacement"
-					}
+				next.Alternative, err = reviewRoles(ctx, g, in.Policy, r, b, &out, evaluate)
+				if err != nil {
+					return out, err
 				}
 			}
 			out.Blocked = append(out.Blocked, next)
@@ -172,45 +178,10 @@ func Build(ctx context.Context, g *graph.Graph, in model.SimulationInput, r Requ
 	}
 	flush()
 	out.Complete = len(out.Blocked) == 0 && len(out.Deferred) == 0
-	return out, nil
-}
-
-type Alternative struct {
-	Status string                   `json:"status"`
-	Chains []model.Chain            `json:"candidateChains,omitempty"`
-	Hash   string                   `json:"projectionHash,omitempty"`
-	Checks []model.FeasibilityCheck `json:"checks,omitempty"`
-}
-
-// Only consider a bounded, same-membership permutation. Never turn this
-// counterfactual into a maintenance pass or a command to change the cluster.
-func roleAlternative(g *graph.Graph, p model.Policy, node string, count int) Alternative {
-	if count > 32 {
-		return Alternative{Status: "CandidateLimit"}
+	if err := ctx.Err(); err != nil {
+		return out, err
 	}
-	var chains []model.Chain
-	for _, chain := range g.Snapshot().Chains {
-		ids := chain.OrderedTargetIDs
-		for _, i := range []int{0, len(ids) - 1} {
-			t, _ := g.Target(ids[i])
-			if t.NodeID != node {
-				continue
-			}
-			found := false
-			for j := 1; j < len(ids)-1; j++ {
-				c := model.Chain{ID: chain.ID, Version: chain.Version, OrderedTargetIDs: slices.Clone(ids)}
-				c.OrderedTargetIDs[i], c.OrderedTargetIDs[j] = ids[j], ids[i]
-				if g.ValidatePlacement(c, p) == nil {
-					chains = append(chains, c)
-					found = true
-					break
-				}
-			}
-			if !found {
-				return Alternative{Status: "NoValidInternalSwap"}
-			}
-			break
-		}
-	}
-	return Alternative{Status: "BudgetExhausted", Chains: chains}
+	var err error
+	out.ScheduleHash, err = model.CanonicalHash(out)
+	return out, err
 }
