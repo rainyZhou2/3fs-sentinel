@@ -1,0 +1,231 @@
+package httpserver
+
+import (
+	"archive/zip"
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/3fsrf/3fs-reliability-fabric/pkg/artifact"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+)
+
+type CaptureStatus struct {
+	Hash          string   `json:"snapshotHash"`
+	Complete      bool     `json:"lastCaptureComplete"`
+	SupportedRPCs []string `json:"supportedRpcs"`
+	ConfigVersion string   `json:"configVersion"`
+}
+type Config struct {
+	Store          artifact.Store
+	Registry       prometheus.Gatherer
+	TokenHash      [32]byte
+	ExportEnabled  bool
+	Ready          func() bool
+	Leader         func() bool
+	LatestSnapshot func(context.Context, string) (CaptureStatus, error)
+	PlanSummary    func(context.Context, string) (any, error)
+}
+type Server struct {
+	config  Config
+	workers chan struct{}
+}
+
+func New(config Config) *Server { return &Server{config: config, workers: make(chan struct{}, 2)} }
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+		if s.config.Ready != nil && s.config.Ready() {
+			writeJSON(w, 200, map[string]string{"status": "ready"})
+			return
+		}
+		writeJSON(w, 503, map[string]string{"status": "notReady"})
+	})
+	if s.config.Registry != nil {
+		mux.Handle("GET /metrics", promhttp.HandlerFor(s.config.Registry, promhttp.HandlerOpts{}))
+	}
+	mux.Handle("GET /capabilities", s.authenticated(http.HandlerFunc(s.capabilities)))
+	mux.Handle("GET /snapshot/summary", s.authenticated(http.HandlerFunc(s.summary)))
+	mux.Handle("GET /plans/{name}", s.authenticated(http.HandlerFunc(s.plan)))
+	if s.config.ExportEnabled {
+		mux.Handle("GET /snapshot/export", s.authenticated(http.HandlerFunc(s.export)))
+	}
+	return http.MaxBytesHandler(mux, 1<<20)
+}
+func (s *Server) authenticated(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || token == "" {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			writeJSON(w, 401, map[string]string{"error": "unauthorized"})
+			return
+		}
+		hash := sha256.Sum256([]byte(token))
+		if subtle.ConstantTimeCompare(hash[:], s.config.TokenHash[:]) != 1 {
+			writeJSON(w, 403, map[string]string{"error": "forbidden"})
+			return
+		}
+		select {
+		case s.workers <- struct{}{}:
+			defer func() { <-s.workers }()
+		default:
+			writeJSON(w, 429, map[string]string{"error": "busy"})
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-3fsrf-Leader", strconv.FormatBool(s.config.Leader != nil && s.config.Leader()))
+		next.ServeHTTP(w, r)
+	})
+}
+func (s *Server) resolve(r *http.Request) (string, error) {
+	if hash := r.URL.Query().Get("hash"); hash != "" {
+		return hash, nil
+	}
+	latest, err := s.config.LatestSnapshot(r.Context(), r.URL.Query().Get("cluster"))
+	return latest.Hash, err
+}
+func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
+	latest, err := s.config.LatestSnapshot(r.Context(), r.URL.Query().Get("cluster"))
+	if err != nil {
+		writeJSON(w, 404, map[string]string{"error": "select an available cluster"})
+		return
+	}
+	writeJSON(w, 200, struct {
+		CaptureStatus
+		Export             bool `json:"exportEnabled"`
+		Leader             bool `json:"leader"`
+		ChunkLevelVerified bool `json:"chunkLevelVerified"`
+	}{CaptureStatus: latest, Export: s.config.ExportEnabled, Leader: s.config.Leader != nil && s.config.Leader()})
+}
+func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) (artifact.Manifest, bool) {
+	hash, err := s.resolve(r)
+	if err != nil {
+		writeJSON(w, 404, map[string]string{"error": "snapshot unavailable"})
+		return artifact.Manifest{}, false
+	}
+	snap, m, err := s.config.Store.GetSnapshot(hash, artifact.DefaultLimits())
+	if cluster := r.URL.Query().Get("cluster"); err != nil || cluster != "" && cluster != m.ClusterID {
+		writeJSON(w, 404, map[string]string{"error": "snapshot unavailable"})
+		return artifact.Manifest{}, false
+	}
+	now := time.Now().UTC()
+	w.Header().Set("X-3fsrf-Age-Seconds", strconv.FormatInt(max(0, int64(now.Sub(snap.ObservedAt).Seconds())), 10))
+	w.Header().Set("X-3fsrf-Stale", strconv.FormatBool(snap.Stale(now)))
+	return m, true
+}
+func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
+	if m, ok := s.snapshot(w, r); ok {
+		writeJSON(w, 200, m)
+	}
+}
+func (s *Server) plan(w http.ResponseWriter, r *http.Request) {
+	if s.config.PlanSummary == nil {
+		writeJSON(w, 501, map[string]string{"error": "plan service unavailable"})
+		return
+	}
+	value, err := s.config.PlanSummary(r.Context(), r.PathValue("name"))
+	if err != nil {
+		writeJSON(w, 404, map[string]string{"error": "plan unavailable"})
+		return
+	}
+	writeJSON(w, 200, value)
+}
+func (s *Server) export(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("cluster") == "" {
+		writeJSON(w, 400, map[string]string{"error": "cluster required"})
+		return
+	}
+	manifest, ok := s.snapshot(w, r)
+	if !ok {
+		return
+	}
+	path, err := s.config.Store.Path(manifest.ContentHash)
+	if err != nil {
+		writeJSON(w, 404, map[string]string{"error": "snapshot unavailable"})
+		return
+	}
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		writeJSON(w, 404, map[string]string{"error": "snapshot unavailable"})
+		return
+	}
+	defer root.Close()
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", "attachment; filename=snapshot.zip")
+	zipper := zip.NewWriter(w)
+	sections := append([]artifact.Section{{Path: artifact.ManifestFile, Bytes: -1}}, manifest.Sections...)
+	for _, section := range sections {
+		if r.Context().Err() != nil {
+			return
+		}
+		if err := writeSection(root, zipper, section); err != nil {
+			slog.Error("snapshot export interrupted", "hash", manifest.ContentHash, "section", section.Name, "error", err)
+			return
+		}
+	}
+	if err := zipper.Close(); err != nil {
+		slog.Error("snapshot export failed", "hash", manifest.ContentHash, "error", err)
+	}
+}
+func writeSection(root *os.Root, zipper *zip.Writer, section artifact.Section) error {
+	info, err := root.Lstat(section.Path)
+	if err != nil || !info.Mode().IsRegular() || section.Bytes >= 0 && section.Bytes != info.Size() || section.Bytes < 0 && info.Size() > artifact.DefaultLimits().MaxManifestBytes {
+		return fmt.Errorf("artifact section changed")
+	}
+	file, err := root.Open(section.Path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	dest, err := zipper.Create(section.Path)
+	if err != nil {
+		return err
+	}
+	size, err := io.Copy(dest, io.LimitReader(file, info.Size()+1))
+	if err != nil {
+		return err
+	}
+	if size != info.Size() {
+		return fmt.Errorf("artifact section changed during export")
+	}
+	return nil
+}
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+func ListenAndServe(server *http.Server) error {
+	configure(server)
+	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		return fmt.Errorf("HTTP server: %w", err)
+	}
+	return nil
+}
+
+func ListenAndServeTLS(server *http.Server, certFile, keyFile string) error {
+	configure(server)
+	if err := server.ListenAndServeTLS(certFile, keyFile); err != nil && err != http.ErrServerClosed {
+		return fmt.Errorf("HTTPS server: %w", err)
+	}
+	return nil
+}
+
+func configure(server *http.Server) {
+	server.ReadHeaderTimeout = 5 * time.Second
+	server.ReadTimeout = 30 * time.Second
+	server.WriteTimeout = 60 * time.Second
+	server.IdleTimeout = 90 * time.Second
+	server.MaxHeaderBytes = 1 << 20
+}

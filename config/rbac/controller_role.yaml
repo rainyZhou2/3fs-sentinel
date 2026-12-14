@@ -1,0 +1,21 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: 3fsrf-controller
+rules:
+  - apiGroups: ["storage.3fsrf.io"]
+    resources: ["storageclusters", "storagereliabilitypolicies", "storagemaintenanceplans"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["storage.3fsrf.io"]
+    resources: ["storageclusters/status", "storagereliabilitypolicies/status", "storagemaintenanceplans/status"]
+    verbs: ["patch"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["create"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    resourceNames: ["3fsrf-controller-leader"]
+    verbs: ["get", "update"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
