@@ -56,8 +56,18 @@ func TestCRDs(t *testing.T) {
 		}
 	}
 	rules, err := policy.LoadFile(filepath.Join(reference, "policy.yaml"))
-	if err != nil || rules.ClusterRef != cluster.Name || rules.Mode != "recommend" || !rules.Guardrails.RequireApproval {
+	if err != nil || rules.ClusterRef != cluster.Name || cluster.Spec.Observation.PolicyRef != rules.Name || rules.Mode != "recommend" || !rules.Guardrails.RequireApproval {
 		t.Fatalf("invalid reference policy: %+v %v", rules, err)
+	}
+	badPin := cluster.DeepCopy()
+	badPin.Spec.Observation.PolicyRef = "Other/Policy"
+	if err := c.Update(ctx, badPin); !apierrors.IsInvalid(err) {
+		t.Fatalf("accepted invalid observation reference: %v", err)
+	}
+	badPin = cluster.DeepCopy()
+	badPin.Status.ObservationPolicyHash = "sha256:abcd"
+	if err := c.Status().Update(ctx, badPin); !apierrors.IsInvalid(err) {
+		t.Fatalf("accepted invalid observation hash: %v", err)
 	}
 	plan := &v1.StorageMaintenancePlan{ObjectMeta: metav1.ObjectMeta{Name: "plan", Namespace: "default"}, Spec: v1.MaintenancePlanSpec{ClusterRef: "cluster", PolicyRef: "policy", Action: v1.PlanAction{Type: "FailNode", NodeID: "1"}, Snapshot: v1.SnapshotReference{Hash: "sha256:" + strings.Repeat("a", 64), ConfigVersion: "1", ObservedAt: metav1.Now()}, Approval: v1.ApprovalSpec{Required: true}}}
 	if err := c.Create(ctx, plan); err != nil {

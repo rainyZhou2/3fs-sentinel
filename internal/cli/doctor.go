@@ -69,29 +69,9 @@ func doctorCommand() *cobra.Command {
 			return exit(4, err)
 		}
 		report := diagnosis{Hash: m.ContentHash, Release: m.Release, Parser: m.ParserVersion, ValidUntil: planner.ValidUntil(s, p), Missing: len(s.MissingData), Ready: true}
-		var window model.TargetMetrics
-		for _, chain := range s.Chains {
-			if err := ctx.Err(); err != nil {
-				return exit(4, err)
-			}
-			for _, id := range chain.OrderedTargetIDs {
-				t, _ := g.Target(id)
-				if t.State != model.Serving {
-					continue
-				}
-				report.Positions++
-				metric, ok := g.MetricsForChainTarget(chain.ID, id)
-				total, hasTotal := g.MetricsForTarget(id)
-				if !ok || !hasTotal || !metric.UsableAt(s.CreatedAt, p) || !total.UsableAt(s.CreatedAt, p) || !metric.Aligned(total) {
-					continue
-				}
-				if window.WindowEnd.IsZero() {
-					window = metric
-				}
-				if window.Aligned(metric) {
-					report.UsablePositions++
-				}
-			}
+		report.Positions, report.UsablePositions, err = g.PositionCoverage(ctx, p)
+		if err != nil {
+			return exit(4, err)
 		}
 
 		add := func(name, why string, valid bool) {
@@ -103,11 +83,15 @@ func doctorCommand() *cobra.Command {
 			checks = append(checks, c)
 		}
 		if server != "" {
-			valid, err := currentCapture(ctx, server, tokenFile, cluster, m.ContentHash, m.ConfigVersion)
+			policyHash, err := model.CanonicalHash(p)
+			if err != nil {
+				return exit(4, err)
+			}
+			valid, err := currentCapture(ctx, server, tokenFile, cluster, m.ContentHash, m.ConfigVersion, policyHash, false)
 			if err != nil {
 				return err
 			}
-			add("LatestCapture", "last observation failed or changed during diagnosis", valid)
+			add("LatestCapture", "observation incomplete, changed, or pinned to a different policy", valid)
 		}
 		report.AssessedAt = time.Now().UTC()
 		add("PositionCoverage", "missing or misaligned per-chain traffic", report.Positions > 0 && report.Positions == report.UsablePositions)
@@ -154,7 +138,7 @@ func doctorCommand() *cobra.Command {
 	return cmd
 }
 
-func currentCapture(ctx context.Context, server, tokenFile, cluster, hash, version string) (bool, error) {
+func currentCapture(ctx context.Context, server, tokenFile, cluster, hash, version, policyHash string, requirePolicy bool) (bool, error) {
 	resp, err := controllerGET(ctx, server, tokenFile, "/capabilities?cluster="+url.QueryEscape(cluster))
 	if err != nil {
 		return false, err
@@ -164,12 +148,13 @@ func currentCapture(ctx context.Context, server, tokenFile, cluster, hash, versi
 		return false, exit(5, err)
 	}
 	var v struct {
-		Complete bool   `json:"lastCaptureComplete"`
-		Hash     string `json:"snapshotHash"`
-		Version  string `json:"configVersion"`
+		PolicyHash string `json:"observationPolicyHash"`
+		Complete   bool   `json:"lastCaptureComplete"`
+		Hash       string `json:"snapshotHash"`
+		Version    string `json:"configVersion"`
 	}
 	if resp.StatusCode != 200 || len(data) > 65536 || json.Unmarshal(data, &v) != nil {
 		return false, exit(5, fmt.Errorf("invalid capture status response"))
 	}
-	return v.Complete && v.Hash == hash && v.Version == version, nil
+	return v.Complete && v.Hash == hash && v.Version == version && (!requirePolicy && v.PolicyHash == "" || v.PolicyHash == policyHash), nil
 }

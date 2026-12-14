@@ -172,6 +172,11 @@ spec:
                     type: string
                   maxSnapshotAge:
                     type: string
+                  policyRef:
+                    maxLength: 253
+                    minLength: 1
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                    type: string
                 required:
                 - interval
                 - maxSnapshotAge
@@ -287,6 +292,9 @@ spec:
                 type: string
               nextAttemptTime:
                 format: date-time
+                type: string
+              observationPolicyHash:
+                pattern: ^sha256:[a-f0-9]{64}$
                 type: string
               observedConfigVersion:
                 type: string

@@ -103,6 +103,9 @@ func (r *MaintenancePlanReconciler) resolve(ctx context.Context, p *v1alpha1.Sto
 		return inputs, err
 	}
 	status := cluster.Status
+	if ref := cluster.Spec.Observation.PolicyRef; ref != "" && (s.PolicyRef != ref || status.ObservationPolicyHash != binding.PolicyHash) {
+		return inputs, fmt.Errorf("%w: does not match observed policy", errPlanInputs)
+	}
 	if !observedReady(&cluster, status.Conditions) || !status.SnapshotComplete || status.ChainVersionsHash == "" || status.LatestSnapshotHash != s.Snapshot.Hash || status.ObservedConfigVersion != s.Snapshot.ConfigVersion {
 		return inputs, fmt.Errorf("%w: cluster baseline not current", errPlanInputs)
 	}

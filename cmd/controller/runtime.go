@@ -12,6 +12,8 @@ import (
 	"github.com/3fsrf/3fs-reliability-fabric/pkg/artifact"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/cache"
 	"net/http"
@@ -135,8 +137,15 @@ func registerAPI(ctx context.Context, m ctrl.Manager, store artifact.Store, reco
 		if len(list.Items) != 1 || list.Items[0].DeletionTimestamp != nil {
 			return httpserver.CaptureStatus{}, fmt.Errorf("cluster missing or ambiguous")
 		}
-		status := list.Items[0].Status
-		return httpserver.CaptureStatus{Hash: status.LatestSnapshotHash, Complete: status.SnapshotComplete, SupportedRPCs: status.Capabilities, ConfigVersion: status.ObservedConfigVersion}, nil
+		cluster := &list.Items[0]
+		status := cluster.Status
+		policy, hash, err := controller.ObservationPolicy(ctx, m.GetClient(), cluster)
+		if err != nil {
+			return httpserver.CaptureStatus{}, err
+		}
+		ready := meta.FindStatusCondition(status.Conditions, "Ready")
+		current := hash == status.ObservationPolicyHash && ready != nil && ready.Status == metav1.ConditionTrue && ready.ObservedGeneration == cluster.Generation
+		return httpserver.CaptureStatus{Policy: &policy, ObservationPolicyHash: hash, Hash: status.LatestSnapshotHash, Complete: current && status.SnapshotComplete, SupportedRPCs: status.Capabilities, ConfigVersion: status.ObservedConfigVersion}, nil
 	}
 	config.Namespace = namespace
 	config.PlanAnalysis = func(ctx context.Context, name, uid, hash string) (artifact.Manifest, error) {

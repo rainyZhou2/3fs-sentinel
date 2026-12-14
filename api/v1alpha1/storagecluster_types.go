@@ -17,6 +17,10 @@ type ClickHouseSpec struct {
 	ConfigMapRef corev1.LocalObjectReference `json:"configMapRef"`
 }
 type ObservationSpec struct {
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	PolicyRef      string          `json:"policyRef,omitempty"`
 	Interval       metav1.Duration `json:"interval"`
 	MaxSnapshotAge metav1.Duration `json:"maxSnapshotAge"`
 }
@@ -36,6 +40,8 @@ type StorageClusterSpec struct {
 	Observation            ObservationSpec              `json:"observation"`
 }
 type StorageClusterStatus struct {
+	// +kubebuilder:validation:Pattern=`^sha256:[a-f0-9]{64}$`
+	ObservationPolicyHash string             `json:"observationPolicyHash,omitempty"`
 	ChainVersionsHash     string             `json:"chainVersionsHash,omitempty"`
 	NextAttemptTime       *metav1.Time       `json:"nextAttemptTime,omitempty"`
 	ConsecutiveFailures   int32              `json:"consecutiveFailures,omitempty"`

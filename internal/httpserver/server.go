@@ -24,10 +24,12 @@ import (
 )
 
 type CaptureStatus struct {
-	Hash          string   `json:"snapshotHash"`
-	Complete      bool     `json:"lastCaptureComplete"`
-	SupportedRPCs []string `json:"supportedRpcs"`
-	ConfigVersion string   `json:"configVersion"`
+	ObservationPolicyHash string        `json:"observationPolicyHash,omitempty"`
+	Policy                *model.Policy `json:"-"`
+	Hash                  string        `json:"snapshotHash"`
+	Complete              bool          `json:"lastCaptureComplete"`
+	SupportedRPCs         []string      `json:"supportedRpcs"`
+	ConfigVersion         string        `json:"configVersion"`
 }
 type Config struct {
 	Store          artifact.Store

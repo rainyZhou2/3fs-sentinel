@@ -5,6 +5,7 @@ metadata:
 spec:
   clusterID: lab
   observation:
+    policyRef: lab-recommend
     interval: 2m
     maxSnapshotAge: 5m
   gateways:

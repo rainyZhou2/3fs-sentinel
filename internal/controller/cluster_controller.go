@@ -92,6 +92,10 @@ func (r *StorageClusterReconciler) Reconcile(ctx context.Context, request ctrl.R
 	}
 	collectCtx, cancel := context.WithTimeout(ctx, min(interval, cluster.Spec.Observation.MaxSnapshotAge.Duration, 5*time.Minute))
 	defer cancel()
+	policy, policyHash, err := ObservationPolicy(collectCtx, r.Client, &cluster)
+	if err != nil {
+		return failed("ObservationPolicyUnavailable")
+	}
 	providers, cleanup, err := r.ProviderFactory.Providers(collectCtx, &cluster)
 	if err != nil {
 		return failed("ProviderConfigurationFailed")
@@ -110,7 +114,6 @@ func (r *StorageClusterReconciler) Reconcile(ctx context.Context, request ctrl.R
 	if err != nil {
 		return failed("InvalidSnapshot")
 	}
-	policy := model.DefaultPolicy(value.ClusterID)
 
 	analysis, err := (analyzer.Runner{}).Run(collectCtx, index, policy, nil)
 	var budget *recovery.BudgetError
@@ -129,6 +132,7 @@ func (r *StorageClusterReconciler) Reconcile(ctx context.Context, request ctrl.R
 	}
 	published := metav1.NewTime(clock().UTC())
 	status.LastSnapshotTime = &published
+	status.ObservationPolicyHash = policyHash
 	status.LatestSnapshotHash = manifest.ContentHash
 	status.ChainVersionsHash = versions
 	status.ObservedConfigVersion = value.ConfigVersion
