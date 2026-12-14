@@ -52,6 +52,41 @@ func TestApprovedBatchRejoin(t *testing.T) {
 	s.CreatedAt = f.now
 	s.ObservedAt = f.now
 	s.Quality.ObservedAt = f.now
+	publish := func() {
+		m, err := f.store.PutSnapshot(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Status.LatestSnapshotHash = m.ContentHash
+		if err := f.c.Status().Update(ctx, &c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	publish()
+	f.step("Superseded")
+	review(uid, hash, false)
+	for i := range s.Targets {
+		s.Targets[i].Quality.ObservedAt = f.now
+	}
+	for i := range s.Nodes {
+		s.Nodes[i].Quality.ObservedAt = f.now
+	}
+	for i := range s.Paths {
+		s.Paths[i].ObservedAt = f.now
+		s.Paths[i].Quality.ObservedAt = f.now
+	}
+	for i := range s.Metrics {
+		s.Metrics[i].Quality.ObservedAt = f.now
+		s.Metrics[i].WindowStart = f.now.Add(-time.Minute)
+		s.Metrics[i].WindowEnd = f.now
+	}
+	s.Chains[0].Quality.ObservedAt = f.now
+	s.ChainTables[0].Quality.ObservedAt = f.now
+	s.Targets[1].Quality.StaleAfter = f.now.Add(time.Second)
+	publish()
+	f.now = f.now.Add(time.Second)
+	review(uid, hash, false)
+	s.Targets[1].Quality.StaleAfter = f.now.Add(time.Minute)
 	m, err := f.store.PutSnapshot(s)
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +95,6 @@ func TestApprovedBatchRejoin(t *testing.T) {
 	if err := f.c.Status().Update(ctx, &c); err != nil {
 		t.Fatal(err)
 	}
-	f.step("Superseded")
 	review(uid, hash, true)
 	review("other", hash, false)
 	review(uid, m.ContentHash, false)

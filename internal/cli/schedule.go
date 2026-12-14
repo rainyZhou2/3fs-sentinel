@@ -38,6 +38,9 @@ func maintenanceCommand(verify bool) *cobra.Command {
 			if err != nil {
 				return exit(4, err)
 			}
+			if !time.Now().Before(v.ValidUntil) {
+				return exit(4, fmt.Errorf("rejoin evidence expired during verification"))
+			}
 			if err := printJSON(cmd, v); err != nil {
 				return err
 			}

@@ -81,6 +81,9 @@ func (r *MaintenancePlanReconciler) MaintenancePlanAdmission() admission.Handler
 		if err != nil {
 			return admission.Denied("trusted approval is unavailable")
 		}
+		if ctx.Err() != nil || r.now().Unix() >= old.Status.ValidUntilUnix {
+			return admission.Denied("approval evidence expired during review")
+		}
 		a.Proof = proof
 		return admission.Patched("approval bound to simulation", jsonpatch.JsonPatchOperation{Operation: "replace", Path: "/spec/approval", Value: a})
 	}

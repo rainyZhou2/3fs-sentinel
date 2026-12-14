@@ -106,3 +106,25 @@ func TestEarliestEvidenceExpiry(t *testing.T) {
 		t.Fatal("expired probe ignored")
 	}
 }
+
+func TestDecisionSamplesBoundTime(t *testing.T) {
+	at := time.Unix(1800000000, 0)
+	p := model.DefaultPolicy("cluster")
+	q := model.DataQuality{Complete: true, ObservedAt: at, StaleAfter: at.Add(time.Hour)}
+	s := &model.ClusterSnapshot{Quality: q, CreatedAt: at, ObservedAt: at, Nodes: []model.ServiceNode{{Quality: q}}, Targets: []model.Target{{Quality: q}}, Chains: []model.Chain{{Quality: q}}, ChainTables: []model.ChainTable{{Quality: q}}, Paths: []model.PathHealth{{Quality: q, ObservedAt: at}}, Metrics: []model.TargetMetrics{{Quality: q, WindowEnd: at}}}
+	for _, v := range []*model.DataQuality{&s.Nodes[0].Quality, &s.Targets[0].Quality, &s.Chains[0].Quality, &s.ChainTables[0].Quality, &s.Paths[0].Quality, &s.Metrics[0].Quality} {
+		v.StaleAfter = at
+		if ValidUntil(s, p) != at {
+			t.Fatal("expiry must be exclusive")
+		}
+		*v = q
+		v.ObservedAt = at.Add(-p.Guardrails.SnapshotMaxAge)
+		if !ValidUntil(s, p).Equal(at) || EvidenceAfter(s, v.ObservedAt) {
+			t.Fatal("sample age or event not enforced")
+		}
+		*v = q
+	}
+	if !EvidenceAfter(s, at.Add(-time.Nanosecond)) {
+		t.Fatal("complete fresh sample rejected")
+	}
+}

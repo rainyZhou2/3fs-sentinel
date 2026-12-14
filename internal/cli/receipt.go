@@ -141,6 +141,9 @@ func receiptCommand(policy *string) *cobra.Command {
 		if err != nil {
 			return err
 		}
+		if !time.Now().Before(record.ValidUntil) {
+			return exit(4, fmt.Errorf("forecast expired during signing"))
+		}
 		return printJSON(cmd, receipt)
 	}}
 	cmd.Flags().StringVar(&dir, "drill", "", "directory produced by lab prepare")

@@ -28,7 +28,7 @@ type Verification struct {
 func Verify(ctx context.Context, before, after *graph.Graph, in model.SimulationInput, hash string, nodes []string, now time.Time) (Verification, error) {
 	report := Verification{Nodes: slices.Sorted(slices.Values(nodes)), Before: in.SnapshotHash, After: hash, PolicyHash: in.PolicyHash}
 	a, b := before.Snapshot(), after.Snapshot()
-	if a.ClusterID != b.ClusterID || !b.ObservedAt.After(a.CreatedAt) || hash == in.SnapshotHash {
+	if a.ClusterID != b.ClusterID || !planner.EvidenceAfter(b, a.CreatedAt) || hash == in.SnapshotHash {
 		return report, fmt.Errorf("expected a newer non-overlapping observation of the same cluster")
 	}
 	post, err := Baseline(b, hash, in.Policy, now)

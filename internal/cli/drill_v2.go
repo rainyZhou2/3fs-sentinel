@@ -9,6 +9,7 @@ import (
 	"github.com/3fsrf/3fs-reliability-fabric/internal/graph"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/lab"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/model"
+	"github.com/3fsrf/3fs-reliability-fabric/internal/planner"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/simulator"
 	"github.com/3fsrf/3fs-reliability-fabric/pkg/artifact"
 	strict "sigs.k8s.io/json"
@@ -114,7 +115,7 @@ func (d drillCase) verifyClosure(ctx context.Context, before, recovering *graph.
 	if m.ContentHash != d.RejoinedHash {
 		return exit(3, fmt.Errorf("pinned rejoined snapshot differs from artifact"))
 	}
-	if s.CreatedAt.After(time.Now()) || !s.ObservedAt.After(recovering.Snapshot().CreatedAt) || !s.ObservedAt.After(result.LastCompletion) || !before.SamePlacement(g) {
+	if s.CreatedAt.After(time.Now()) || !s.ObservedAt.After(recovering.Snapshot().CreatedAt) || !planner.EvidenceAfter(s, result.LastCompletion) || !before.SamePlacement(g) {
 		return exit(4, fmt.Errorf("expected same placement and a new observation strictly after recovery completion"))
 	}
 	_, err = verifyStage(ctx, "rejoined", g, p, m.ContentHash, release)

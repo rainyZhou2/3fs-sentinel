@@ -7,6 +7,7 @@ import (
 	"github.com/3fsrf/3fs-reliability-fabric/internal/graph"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/maintenance"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/model"
+	"github.com/3fsrf/3fs-reliability-fabric/internal/planner"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/policy"
 	"github.com/3fsrf/3fs-reliability-fabric/pkg/artifact"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -77,7 +78,7 @@ func (r *MaintenancePlanReconciler) ReviewRejoin(ctx context.Context, key client
 	if err != nil {
 		return out, err
 	}
-	if !after.ObservedAt.After(plan.Spec.Approval.ApprovedAt.Time) || after.ConfigVersion != status.ObservedConfigVersion {
+	if !planner.EvidenceAfter(after, plan.Spec.Approval.ApprovedAt.Time) || after.ConfigVersion != status.ObservedConfigVersion {
 		return out, errPlanInputs
 	}
 	prior, err := graph.Build(before)
