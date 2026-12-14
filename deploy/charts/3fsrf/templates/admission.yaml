@@ -1,0 +1,30 @@
+{{- if .Values.approval.enabled }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata:
+  name: {{ include "3fsrf.name" . }}.{{ .Release.Namespace }}.storage.3fsrf.io
+webhooks:
+  - name: approve.storage.3fsrf.io
+    admissionReviewVersions: ["v1"]
+    sideEffects: None
+    failurePolicy: Fail
+    matchPolicy: Exact
+    reinvocationPolicy: Never
+    timeoutSeconds: 5
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ .Release.Namespace | quote }}
+    clientConfig:
+      caBundle: {{ .Values.approval.serverCABundle | quote }}
+      service:
+        name: {{ include "3fsrf.name" . }}
+        namespace: {{ .Release.Namespace | quote }}
+        port: 9443
+        path: /mutate-storage-maintenance-plan
+    rules:
+      - operations: ["CREATE", "UPDATE"]
+        apiGroups: ["storage.3fsrf.io"]
+        apiVersions: ["v1alpha1"]
+        resources: ["storagemaintenanceplans"]
+        scope: Namespaced
+{{- end }}

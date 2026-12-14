@@ -1,0 +1,252 @@
+{
+  "type": "object",
+  "properties": {
+    "image": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": "string",
+          "pattern": "^$|^[a-z0-9][a-z0-9./:_-]*$"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^$|^sha256:[a-f0-9]{64}$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "digest"
+      ]
+    },
+    "replicas": {
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 16
+    },
+    "storage": {
+      "type": "object",
+      "properties": {
+        "existingClaim": {
+          "type": "string",
+          "pattern": "^$|^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+          "maxLength": 253
+        },
+        "className": {
+          "type": "string",
+          "pattern": "^$|^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+          "maxLength": 253
+        },
+        "size": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "existingClaim",
+        "className",
+        "size"
+      ]
+    },
+    "api": {
+      "type": "object",
+      "properties": {
+        "tokenSecret": {
+          "type": "string",
+          "pattern": "^$|^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+          "maxLength": 253
+        },
+        "tlsSecret": {
+          "type": "string",
+          "pattern": "^$|^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+          "maxLength": 253
+        },
+        "enableExport": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "tokenSecret",
+        "tlsSecret",
+        "enableExport"
+      ]
+    },
+    "webhook": {
+      "type": "object",
+      "properties": {
+        "tlsSecret": {
+          "type": "string",
+          "pattern": "^$|^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+          "maxLength": 253
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "tlsSecret"
+      ]
+    },
+    "approval": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "keySecret": {
+          "type": "string",
+          "pattern": "^$|^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+          "maxLength": 253
+        },
+        "clientCAConfigMap": {
+          "type": "string",
+          "pattern": "^$|^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+          "maxLength": 253
+        },
+        "serverCABundle": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9+/]*={0,2}$"
+        },
+        "sourceCIDRs": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-fA-F0-9.:]+/[1-9][0-9]{0,2}$"
+          },
+          "maxItems": 256
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "keySecret",
+        "clientCAConfigMap",
+        "serverCABundle",
+        "sourceCIDRs"
+      ]
+    },
+    "rbac": {
+      "type": "object",
+      "properties": {
+        "secretNames": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+            "maxLength": 253
+          },
+          "maxItems": 256
+        },
+        "configMapNames": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+            "maxLength": 253
+          },
+          "maxItems": 256
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "secretNames",
+        "configMapNames"
+      ]
+    },
+    "monitoring": {
+      "type": "object",
+      "properties": {
+        "namespace": {
+          "type": "string",
+          "pattern": "^$|^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "namespace"
+      ]
+    },
+    "retention": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]*h$"
+    },
+    "fdbcli": {
+      "type": "string",
+      "pattern": "^$|^/[a-zA-Z0-9_./-]+$"
+    },
+    "resources": {
+      "type": "object",
+      "properties": {
+        "requests": {
+          "type": "object",
+          "properties": {
+            "cpu": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*m?$"
+            },
+            "memory": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?$"
+            },
+            "ephemeral-storage": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?$"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "cpu",
+            "memory",
+            "ephemeral-storage"
+          ]
+        },
+        "limits": {
+          "type": "object",
+          "properties": {
+            "cpu": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*m?$"
+            },
+            "memory": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?$"
+            },
+            "ephemeral-storage": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?$"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "cpu",
+            "memory",
+            "ephemeral-storage"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "requests",
+        "limits"
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "image",
+    "replicas",
+    "storage",
+    "api",
+    "webhook",
+    "approval",
+    "rbac",
+    "monitoring",
+    "retention",
+    "fdbcli",
+    "resources"
+  ],
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

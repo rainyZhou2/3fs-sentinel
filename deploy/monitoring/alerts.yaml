@@ -1,0 +1,33 @@
+groups:
+  - name: 3fsrf
+    rules:
+      - alert: ThreeFSFabricLeadership
+        expr: (sum(srf_leader) != 1) or absent(srf_leader)
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: Check controller availability, scrape targets and Lease ownership
+      - alert: ThreeFSFabricIncomplete
+        expr: min by (cluster) (srf_snapshot_complete) == 0
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "Incomplete snapshot for {{ $labels.cluster }}"
+      - alert: ThreeFSFabricStale
+        expr: max by (cluster) (srf_snapshot_age_seconds) > 180
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "Refresh stalled for {{ $labels.cluster }}"
+      - alert: ThreeFSFabricCaptureErrors
+        expr: sum by (cluster, provider) (increase(srf_provider_errors_total[10m])) >= 3
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "Repeated failures for {{ $labels.cluster }} at {{ $labels.provider }}"
+      - alert: ThreeFSFabricChainRisk
+        expr: max by (cluster, reason) (srf_chains_at_risk) > 0
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.cluster }} has {{ $value }} chains affected by {{ $labels.reason }}"

@@ -1,0 +1,4 @@
+FROM scratch
+COPY --chown=65532:65532 --chmod=0555 3fsrfd /3fsrfd
+USER 65532:65532
+ENTRYPOINT ["/3fsrfd"]

@@ -1,0 +1,33 @@
+#!/bin/sh
+set -eu
+helm=${HELM:-helm}
+chart=$(cd "$(dirname "$0")/.." && pwd)
+digest=sha256:$(printf '%064d' 1)
+render() {
+  "$helm" template primary "$chart" --kube-version 1.36.0 --namespace reliability \
+    --set image.repository=registry.invalid/3fsrfd --set-string "image.digest=$digest" \
+    --set api.tlsSecret=api-cert --set api.tokenSecret=api-token "$@"
+}
+reject() {
+  if render "$@" >/dev/null 2>&1; then
+    echo "accepted invalid chart options: $*" >&2
+    exit 1
+  fi
+}
+"$helm" lint --strict "$chart" --set image.repository=registry.invalid/3fsrfd --set-string "image.digest=$digest" --set api.tlsSecret=api-cert --set api.tokenSecret=api-token
+base=$(render)
+for marker in 'kind: Deployment' 'replicas: 2' 'kind: PodDisruptionBudget' 'ReadWriteMany' 'kind: Role' 'kind: NetworkPolicy' 'requiredDuringSchedulingIgnoredDuringExecution' 'readOnlyRootFilesystem: true' '--namespace=reliability'; do
+  printf '%s\n' "$base" | grep -Fq -- "$marker"
+done
+if printf '%s\n' "$base" | grep -Eq 'kind: (ClusterRole|MutatingWebhookConfiguration)|--approval-key-file|resources:.*(secrets|configmaps)'; then exit 1; fi
+enabled=$(render --set storage.existingClaim=shared --set approval.enabled=true --set approval.keySecret=signing --set webhook.tlsSecret=webhook-cert --set approval.serverCABundle=Y2E= --set approval.clientCAConfigMap=apiserver-ca --set 'approval.sourceCIDRs[0]=192.0.2.1/32' --set 'rbac.configMapNames[0]=topology' --set 'rbac.secretNames[0]=gateway' --set monitoring.namespace=observability)
+for marker in 'kind: MutatingWebhookConfiguration' 'failurePolicy: Fail' '--approval-key-file=' '--webhook-client-ca=ca.crt' 'kubernetes.io/metadata.name: "reliability"' 'resourceNames:' 'observability'; do
+  printf '%s\n' "$enabled" | grep -Fq -- "$marker"
+done
+if printf '%s\n' "$enabled" | grep -q 'kind: PersistentVolumeClaim'; then exit 1; fi
+reject --set replicas=1
+reject --set approval.enabled=true
+reject --set-string image.digest=latest
+reject --set 'rbac.secretNames[0]=*'
+reject --set api.tokenSecret=
+reject --set 'rbac.secretNames[0]=api-token'

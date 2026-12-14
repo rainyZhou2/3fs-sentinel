@@ -1,0 +1,6 @@
+apiVersion: v2
+name: 3fsrf
+description: Namespaced 3FS reliability observation and maintenance recommendations
+type: application
+version: 0.1.0
+kubeVersion: ">=1.29.0-0"

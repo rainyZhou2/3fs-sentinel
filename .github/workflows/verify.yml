@@ -1,0 +1,38 @@
+name: Verify
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  control-plane:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GOTOOLCHAIN: go1.26.2
+      GOFLAGS: -mod=readonly
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check dependencies, tests, race detector, binaries and chart
+        run: make verify
+      - name: Verify generated Kubernetes API
+        run: |
+          go install sigs.k8s.io/controller-tools/cmd/controller-gen@v0.20.0
+          "$(go env GOPATH)/bin/controller-gen" object paths=./api/v1alpha1/... crd:allowDangerousTypes=true paths=./api/v1alpha1/... output:crd:artifacts:config=config/crd/bases
+          test -z "$(git status --porcelain -- api/v1alpha1 config/crd)"
+          kubectl kustomize config/crd > "$RUNNER_TEMP/crds.yaml"
+      - name: Isolated control plane, failover, mTLS and CLI replay
+        run: |
+          go install sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.0.0-20261123162629-03342ca942bc
+          assets=$("$(go env GOPATH)/bin/setup-envtest" use -p path 1.35.0)
+          make integration KUBEBUILDER_ASSETS="$assets"
+      - name: Synthetic scale check
+        run: go run ./test/scale -iterations 2 -soak 1s
+      - name: Verify offline image contents
+        run: |
+          for arch in arm64 amd64; do
+            make oci ARCH="$arch"
+          done

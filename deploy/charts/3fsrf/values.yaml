@@ -1,0 +1,36 @@
+image:
+  repository: ""
+  digest: ""
+replicas: 2
+storage:
+  existingClaim: ""
+  className: ""
+  size: 100Gi
+api:
+  tokenSecret: ""
+  tlsSecret: ""
+  enableExport: false
+webhook:
+  tlsSecret: ""
+approval:
+  enabled: false
+  keySecret: ""
+  clientCAConfigMap: ""
+  serverCABundle: ""
+  sourceCIDRs: []
+rbac:
+  secretNames: []
+  configMapNames: []
+monitoring:
+  namespace: ""
+retention: 168h
+fdbcli: ""
+resources:
+  requests:
+    cpu: 500m
+    memory: 1Gi
+    ephemeral-storage: 128Mi
+  limits:
+    cpu: "2"
+    memory: 4Gi
+    ephemeral-storage: 1Gi

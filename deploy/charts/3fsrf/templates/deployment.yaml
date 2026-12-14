@@ -1,0 +1,142 @@
+{{- include "3fsrf.validate" . -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "3fsrf.name" . }}
+  namespace: {{ .Release.Namespace | quote }}
+spec:
+  replicas: {{ .Values.replicas }}
+  revisionHistoryLimit: 3
+  minReadySeconds: 10
+  strategy:
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "3fsrf.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "3fsrf.selector" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "3fsrf.name" . }}
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  {{- include "3fsrf.selector" . | nindent 18 }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "3fsrf.selector" . | nindent 14 }}
+      containers:
+        - name: controller
+          image: {{ printf "%s@%s" .Values.image.repository .Values.image.digest | quote }}
+          imagePullPolicy: IfNotPresent
+          command: ["/3fsrfd"]
+          args:
+            - --namespace={{ .Release.Namespace }}
+            - --artifact-root=/var/lib/3fsrf/artifacts
+            - --http-address=:8443
+            - --api-token-file=/credentials/api/token
+            - --http-tls-cert=/credentials/api/tls.crt
+            - --http-tls-key=/credentials/api/tls.key
+            - --enable-export={{ .Values.api.enableExport }}
+            - --retention={{ .Values.retention }}
+            {{- with .Values.fdbcli }}
+            - {{ printf "--fdbcli=%s" . | quote }}
+            {{- end }}
+            {{- if .Values.approval.enabled }}
+            - --webhook-cert-dir=/credentials/webhook
+            - --webhook-client-ca=ca.crt
+            - --approval-key-file=/credentials/webhook/approval-key
+            {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: https
+              containerPort: 8443
+            {{- if .Values.approval.enabled }}
+            - name: webhook
+              containerPort: 9443
+            {{- end }}
+          startupProbe:
+            httpGet: {scheme: HTTPS, port: https, path: /healthz}
+            failureThreshold: 30
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet: {scheme: HTTPS, port: https, path: /healthz}
+            periodSeconds: 10
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet: {scheme: HTTPS, port: https, path: /readyz}
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - {name: artifacts, mountPath: /var/lib/3fsrf/artifacts}
+            - {name: scratch, mountPath: /tmp}
+            - {name: api, mountPath: /credentials/api, readOnly: true}
+            {{- if .Values.approval.enabled }}
+            - {name: webhook, mountPath: /credentials/webhook, readOnly: true}
+            {{- end }}
+      volumes:
+        - name: scratch
+          emptyDir: {medium: Memory, sizeLimit: 128Mi}
+        - name: artifacts
+          persistentVolumeClaim:
+            claimName: {{ default (include "3fsrf.name" .) .Values.storage.existingClaim | quote }}
+        - name: api
+          projected:
+            defaultMode: 288
+            sources:
+              - secret:
+                  name: {{ .Values.api.tokenSecret | quote }}
+                  items:
+                    - {key: token, path: token}
+              - secret:
+                  name: {{ .Values.api.tlsSecret | quote }}
+                  items:
+                    - {key: tls.crt, path: tls.crt}
+                    - {key: tls.key, path: tls.key}
+        {{- if .Values.approval.enabled }}
+        - name: webhook
+          projected:
+            defaultMode: 288
+            sources:
+              - secret:
+                  name: {{ .Values.webhook.tlsSecret | quote }}
+                  items:
+                    - {key: tls.crt, path: tls.crt}
+                    - {key: tls.key, path: tls.key}
+              - secret:
+                  name: {{ .Values.approval.keySecret | quote }}
+                  items:
+                    - {key: approval-key, path: approval-key}
+              - configMap:
+                  name: {{ .Values.approval.clientCAConfigMap | quote }}
+                  items:
+                    - {key: ca.crt, path: ca.crt}
+        {{- end }}

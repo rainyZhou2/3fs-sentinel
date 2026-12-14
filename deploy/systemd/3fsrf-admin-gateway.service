@@ -1,0 +1,37 @@
+[Unit]
+Description=3FS Reliability Fabric read-only management gateway
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User=3fsrf
+Group=3fsrf
+EnvironmentFile=/etc/3fsrf/gateway.env
+ExecStart=/usr/local/bin/3fsrf-admin-gateway --cluster-id=${CLUSTER_ID} --listen=${LISTEN} --release=${RELEASE} --allowed-clients=${ALLOWED_CLIENTS} --admin-cli=${ADMIN_CLI} --admin-cli-config=/etc/3fsrf/admin.toml --tls-cert=/etc/3fsrf/tls.crt --tls-key=/etc/3fsrf/tls.key --client-ca=/etc/3fsrf/client-ca.crt --denied-serials-file=/etc/3fsrf/denied-serials
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+TasksMax=256
+LimitNOFILE=8192
+MemoryMax=2G
+WorkingDirectory=/var/lib/3fsrf-gateway
+StateDirectory=3fsrf-gateway
+StateDirectoryMode=0700
+
+[Install]
+WantedBy=multi-user.target
