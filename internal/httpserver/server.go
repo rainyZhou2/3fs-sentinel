@@ -66,6 +66,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /snapshot/summary", s.authenticated(http.HandlerFunc(s.summary)))
 	mux.Handle("GET /plans/{name}", s.authenticated(http.HandlerFunc(s.plan)))
 	if s.config.ExportEnabled {
+		s.registerConsole(mux)
 		mux.Handle("GET /plans/{name}/analysis/export", s.authenticated(http.HandlerFunc(s.analysisExport)))
 		mux.Handle("GET /snapshot/export", s.authenticated(http.HandlerFunc(s.export)))
 	}
@@ -73,8 +74,9 @@ func (s *Server) Handler() http.Handler {
 }
 func (s *Server) authenticated(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !ok || token == "" {
+		if !ok || token == "" || len(r.Header.Values("Authorization")) != 1 {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			writeJSON(w, 401, map[string]string{"error": "unauthorized"})
 			return
@@ -91,7 +93,6 @@ func (s *Server) authenticated(next http.Handler) http.Handler {
 			writeJSON(w, 429, map[string]string{"error": "busy"})
 			return
 		}
-		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-3fsrf-Leader", strconv.FormatBool(s.config.Leader != nil && s.config.Leader()))
 		next.ServeHTTP(w, r)
 	})

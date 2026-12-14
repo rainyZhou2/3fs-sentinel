@@ -1,0 +1,75 @@
+const {chromium} = require("playwright");
+const {readFileSync} = require("node:fs");
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const origin = process.argv[2];
+const token = readFileSync(0, "utf8");
+const capture = process.env.CONSOLE_SCREENSHOTS;
+(async () => {
+  const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
+  try {
+    const page = await browser.newPage({ignoreHTTPSErrors: true, viewport: {width: 1440, height: 960}});
+    const errors = [];
+    page.setDefaultTimeout(5000);
+    page.on("pageerror", error => errors.push(error.message));
+    page.on("dialog", async dialog => { errors.push(dialog.message()); await dialog.dismiss(); });
+    page.on("request", request => {
+      if (!request.url().startsWith(origin + "/") || request.url().includes(token)) errors.push("Unexpected request");
+    });
+    const screenshot = async name => {
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+      if (capture) await page.screenshot({path:path.join(capture,name+".png"),fullPage:true});
+    };
+    const nav = name => page.locator("nav").getByText(name,{exact:true}).click();
+    const content = page.locator("#content");
+    await page.goto(origin+"/console/");
+    await screenshot("login");
+    await page.locator("#cluster").fill("test-east");
+    await page.locator("#token").fill("invalid");
+    await page.locator("#connect").click();
+    await page.locator("#login-error").getByText(/凭据/).waitFor();
+    await page.locator("#token").fill(token);
+    await page.locator("#connect").click();
+    await content.getByText("480",{exact:true}).waitFor();
+    assert.equal(await page.locator("#token").inputValue(),"");
+    await screenshot("overview");
+    await page.setViewportSize({width:390,height:844});
+    await screenshot("mobile");
+    await page.route("**/api/v1/overview?*", async route => {
+      await nav("维护计划");
+      await content.getByText("查询计划").waitFor();
+      await route.continue();
+    }, {times:1});
+    await page.getByRole("button",{name:"刷新快照"}).click();
+    await content.getByText("查询计划").waitFor();
+    await nav("节点");
+    await content.getByText("node-00",{exact:true}).first().click();
+    await content.getByText("nvme-00",{exact:true}).waitFor();
+    await screenshot("mobile-targets");
+    await page.setViewportSize({width:1280,height:900});
+    await nav("复制链");
+    await content.getByText("chain-0000",{exact:true}).waitFor();
+    await content.getByText("下一页").click();
+    await content.getByText("chain-0000",{exact:true}).waitFor({state:"detached"});
+    await content.getByText("上一页").waitFor();
+    await nav("链风险");
+    await content.locator("select").selectOption("warning");
+    await content.getByText("RecoveryInProgress",{exact:true}).first().waitFor();
+    await nav("恢复任务");
+    await content.getByText("rebuild-01").waitFor();
+    await nav("影响模拟");
+    await content.locator("input").fill("node-00");
+    await content.getByText("运行模拟").click();
+    await content.getByText("Rejoin",{exact:true}).waitFor();
+    await screenshot("simulation");
+    await nav("维护计划");
+    await content.locator("input").fill("plan-01");
+    await content.getByText("查询计划").click();
+    await content.getByText("Simulated",{exact:true}).waitFor();
+    assert.equal(await content.locator("svg[onload]").count(),0);
+    await page.getByRole("button",{name:"断开连接"}).click();
+    assert.equal(await content.innerText(),"");
+    assert.deepEqual(await page.evaluate(()=>[localStorage.length,sessionStorage.length]),[0,0]);
+    assert.deepEqual(errors,[]);
+  } finally {await browser.close();}
+})().catch(error => {console.error(error); process.exitCode=1;});

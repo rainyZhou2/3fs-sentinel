@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>3FS Reliability Fabric · 可靠性控制台</title>
+  <link rel="stylesheet" href="console.css">
+  <script src="console.js" defer></script>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" class="defs">
+    <symbol id="brand" viewBox="0 0 40 40">
+      <path fill="#66e5c0" d="M20 2 39 12 20 22 1 12Z"/>
+      <path fill="#3db5a1" d="m1 16 19 10 19-10v6L20 32 1 22Z"/>
+      <path fill="#f1fffc" d="m1 26 19 10 19-10v4L20 40 1 30Z"/>
+    </symbol>
+    <symbol id="overview" viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></symbol>
+    <symbol id="nodes" viewBox="0 0 24 24"><path d="M3 4h18v6H3zM3 14h18v6H3zM6 7h2M6 17h2"/></symbol>
+    <symbol id="targets" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></symbol>
+    <symbol id="chains" viewBox="0 0 24 24"><path d="m10 8 3-3a5 5 0 0 1 7 7l-3 3m-3 1-3 3a5 5 0 0 1-7-7l3-3m1 7 8-8"/></symbol>
+    <symbol id="tables" viewBox="0 0 24 24"><path d="M3 4h18v16H3zM3 9h18M3 14h18M9 9v11"/></symbol>
+    <symbol id="risks" viewBox="0 0 24 24"><path d="M12 3 22 20H2ZM12 10v4m0 2v1"/></symbol>
+    <symbol id="recoveries" viewBox="0 0 24 24"><path d="M4 13a8 8 0 1 0 2-6L3 10m0-6v6h6m3-3v5l3 2"/></symbol>
+    <symbol id="simulate" viewBox="0 0 24 24"><path d="M8 3h8m-6 0v6L3 20h18L14 9V3M7 14h10"/></symbol>
+    <symbol id="plans" viewBox="0 0 24 24"><path d="M8 5H4v16h16V5h-4M8 3h8v4H8zM8 14l3 3 5-6"/></symbol>
+    <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0 0 5m0-11v6h-6"/></symbol>
+    <symbol id="exit" viewBox="0 0 24 24"><path d="M12 4H4v16h8m-2-8h12m-5-5 5 5-5 5"/></symbol>
+  </svg>
+  <main id="login">
+    <section class="cover">
+      <div class="brand"><svg><use href="#brand"/></svg> 3FS Reliability Fabric</div>
+      <div class="cover-title"><small>STORAGE RELIABILITY</small><h1>存储可靠性控制台</h1>
+        <p>从节点到复制链，查看拓扑、恢复进度与维护影响。</p>
+      </div>
+      <svg class="fabric" viewBox="0 0 600 320" aria-hidden="true">
+        <defs>
+          <pattern id="grid" width="120" height="60" patternUnits="userSpaceOnUse">
+            <path d="M0 0 120 60M0 60 120 0" stroke="#377472" stroke-width=".6" fill="none"/>
+          </pattern>
+          <g id="unit" stroke="#95e2ce" stroke-width="1.2" stroke-linejoin="round">
+            <path fill="#24695e" d="M-39-36 0-16 39-36V-2L0 18-39-2Z"/>
+            <path fill="#174744" d="M0-16 39-36V-2L0 18Z"/>
+            <path fill="#4cb29c" d="M-39-36 0-56 39-36 0-16Z"/>
+            <path d="M-39-24 0-4 39-24M-39-13 0 7 39-13M-29-23l6 3m-6 8 6 3m-6 8 6 3" fill="none"/>
+          </g>
+        </defs>
+        <path d="M0 0H600V320H0Z" fill="url(#grid)"/>
+        <path d="M0 120 120 180 360 60 480 120 240 240 360 300 600 180" stroke="#64ebc5" stroke-width="2.5" fill="none"/>
+        <use href="#unit" x="120" y="180"/><use href="#unit" x="360" y="60"/><use href="#unit" x="480" y="120"/><use href="#unit" x="240" y="240"/>
+        <g fill="#bfffea"><circle cx="240" cy="120" r="5"/><circle cx="360" cy="180" r="5"/><circle cx="480" cy="240" r="5"/></g>
+      </svg>
+    </section>
+    <form id="credentials" autocomplete="off">
+      <h2>连接集群</h2>
+      <p>使用 Controller 的只读查询凭据。</p>
+      <label for="cluster">集群 ID</label>
+      <input id="cluster" required maxlength="128" placeholder="StorageCluster.spec.clusterID" spellcheck="false" autocapitalize="off">
+      <label for="token">Bearer Token</label>
+      <input id="token" type="password" required maxlength="4096" placeholder="输入令牌，不含 Bearer 前缀" autocomplete="off">
+      <button id="connect" class="primary">连接集群 <span>→</span></button>
+      <div id="login-error" role="alert"></div>
+      <p class="footnote">令牌仅保留在当前页面内存中，刷新或断开连接后需重新输入。</p>
+      <noscript>请启用 JavaScript 后重试。</noscript>
+    </form>
+  </main>
+  <div id="workspace" hidden>
+    <aside>
+      <div class="brand"><svg><use href="#brand"/></svg><div>3FS <span>Reliability Fabric</span></div></div>
+      <nav aria-label="功能导航"></nav>
+      <footer>只读访问 · API v1<br>不执行 3FS 变更</footer>
+    </aside>
+    <main id="dashboard">
+      <header>
+        <div class="cluster-name"><svg class="icon"><use href="#nodes"/></svg><strong id="cluster-name"></strong><span id="role" class="tag"></span></div>
+        <button id="disconnect"><svg class="icon"><use href="#exit"/></svg>断开连接</button>
+      </header>
+      <div class="canvas">
+        <div class="title">
+          <div><h1 id="heading" tabindex="-1"></h1><div id="subtitle"></div></div>
+          <button id="refresh-button"><svg class="icon"><use href="#refresh"/></svg>刷新快照</button>
+        </div>
+        <div id="warning" role="status"></div>
+        <div id="error" role="alert"></div>
+        <div id="content"></div>
+        <details id="identity"><summary>快照与策略</summary><div id="metadata"></div></details>
+        <p class="footnote">未执行 Chunk 级校验。模型结果仅供复核，审批、管理端接受、集群观察和性能验证分别记录。</p>
+      </div>
+    </main>
+  </div>
+</body>
+</html>
