@@ -277,6 +277,9 @@ func planCommand() *cobra.Command {
 	_ = optimize.MarkFlagRequired("input")
 	_ = optimize.MarkFlagRequired("chain")
 	command.AddCommand(simulate, replay, optimize, onlinePlanGet(), onlinePlanApprove())
+	for _, verb := range []string{"inspect", "export", "diff", "explain"} {
+		command.AddCommand(onlinePlanReview(verb))
+	}
 	return command
 }
 func loadSnapshot(input, policyFile string) (*model.ClusterSnapshot, artifact.Manifest, model.Policy, error) {

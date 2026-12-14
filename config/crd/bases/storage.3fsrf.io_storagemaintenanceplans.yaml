@@ -103,6 +103,9 @@ spec:
                     type: string
                   required:
                     type: boolean
+                  reviewedAnalysisHash:
+                    pattern: ^sha256:[0-9a-f]{64}$
+                    type: string
                 required:
                 - required
                 type: object
@@ -146,6 +149,10 @@ spec:
               rule: '(has(self.approval.approved) && self.approval.approved) ? (has(self.approval.approver)
                 && has(self.approval.approvedAt) && has(self.approval.proof)) : (!has(self.approval.approver)
                 && !has(self.approval.approvedAt) && !has(self.approval.proof))'
+            - message: new approval requires a reviewed analysis hash
+              rule: '(has(self.approval.approved) && self.approval.approved) ? (has(self.approval.reviewedAnalysisHash)
+                || (has(oldSelf.approval.approved) && oldSelf.approval.approved))
+                : !has(self.approval.reviewedAnalysisHash)'
           status:
             properties:
               acceptedByMgmtd:

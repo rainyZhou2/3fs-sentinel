@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -127,6 +129,7 @@ func approvalRequest(t *testing.T, p *v1alpha1.StorageMaintenancePlan) admission
 	}
 	next := p.DeepCopy()
 	next.Spec.Approval.Approved = true
+	next.Spec.Approval.ReviewedAnalysisHash = p.Status.AnalysisArtifactHash
 	req.Object.Raw, err = json.Marshal(next)
 	if err != nil {
 		t.Fatal(err)
@@ -137,7 +140,7 @@ func (f *planFixture) signed(p *v1alpha1.StorageMaintenancePlan) *v1alpha1.Stora
 	t := f.t
 	t.Helper()
 	req := approvalRequest(t, p)
-	resp := MaintenancePlanAdmission(func() time.Time { return f.now }, f.key)(t.Context(), req)
+	resp := f.reconciler().MaintenancePlanAdmission()(t.Context(), req)
 	if !resp.Allowed || len(resp.Patches) == 0 {
 		t.Fatalf("approval denied: %+v", resp.Result)
 	}
@@ -186,11 +189,15 @@ func TestPlanRestartAndApproval(t *testing.T) {
 }
 
 func TestStaleApprovalBlocked(t *testing.T) {
-	for _, tc := range []string{"identity", "spec", "generation", "policy", "configuration", "cluster", "chain version", "expired", "hash", "missing analysis", "untrusted", "future"} {
+	for _, tc := range []string{"identity", "spec", "generation", "policy", "configuration", "cluster", "chain version", "expired", "hash", "missing analysis", "untrusted", "future", "review missing", "review changed"} {
 		t.Run(tc, func(t *testing.T) {
 			f := newPlanFixture(t)
 			p := f.signed(f.simulate())
 			switch tc {
+			case "review missing":
+				p.Spec.Approval.ReviewedAnalysisHash = ""
+			case "review changed":
+				p.Spec.Approval.ReviewedAnalysisHash = p.Spec.Snapshot.Hash
 			case "identity":
 				p.Spec.Approval.Approver = "another"
 			case "spec":
@@ -248,7 +255,7 @@ func TestStaleApprovalBlocked(t *testing.T) {
 func TestAdmissionRejectsUntrustedApproval(t *testing.T) {
 	f := newPlanFixture(t)
 	p := f.simulate()
-	for _, tc := range []string{"create", "anonymous", "group", "supplied identity", "change input", "disabled", "stale", "dry run"} {
+	for _, tc := range []string{"create", "anonymous", "group", "supplied identity", "change input", "disabled", "stale", "dry run", "mismatched hash"} {
 		t.Run(tc, func(t *testing.T) {
 			req := approvalRequest(t, p)
 			key := f.key
@@ -267,7 +274,10 @@ func TestAdmissionRejectsUntrustedApproval(t *testing.T) {
 			default:
 				next := p.DeepCopy()
 				next.Spec.Approval.Approved = true
+				next.Spec.Approval.ReviewedAnalysisHash = p.Status.AnalysisArtifactHash
 				switch tc {
+				case "mismatched hash":
+					next.Spec.Approval.ReviewedAnalysisHash = p.Spec.Snapshot.Hash
 				case "supplied identity":
 					next.Spec.Approval.Approver = "another"
 				case "change input":
@@ -281,7 +291,9 @@ func TestAdmissionRejectsUntrustedApproval(t *testing.T) {
 				}
 				req.Object.Raw = raw
 			}
-			if MaintenancePlanAdmission(func() time.Time { return f.now }, key)(t.Context(), req).Allowed {
+			r := f.reconciler()
+			r.ApprovalKey = key
+			if r.MaintenancePlanAdmission()(t.Context(), req).Allowed {
 				t.Fatal("accepted invalid request")
 			}
 		})
@@ -366,5 +378,96 @@ func TestPlanConcurrentPublication(t *testing.T) {
 	p := f.step("Simulated")
 	if _, err := f.store.GetAnalysis(p.Status.AnalysisArtifactHash, artifact.DefaultLimits()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAdmissionRequiresExplicitReview(t *testing.T) {
+	f := newPlanFixture(t)
+	p := f.simulate()
+	req := approvalRequest(t, p)
+	request := p.DeepCopy()
+	request.Spec.Approval.Approved = true
+	raw, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Object.Raw = raw
+	if f.reconciler().MaintenancePlanAdmission()(t.Context(), req).Allowed {
+		t.Fatal("approval accepted without reviewed hash")
+	}
+}
+
+func TestReviewRejectsStaleInputs(t *testing.T) {
+	for _, kind := range []string{"current", "uid", "hash", "expired", "config drift", "missing snapshot", "corrupt analysis", "replaced input", "cancelled"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newPlanFixture(t)
+			p := f.simulate()
+			uid, hash := string(p.UID), p.Status.AnalysisArtifactHash
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			switch kind {
+			case "cancelled":
+				cancel()
+			case "uid":
+				uid = "previous"
+			case "hash":
+				hash = p.Spec.Snapshot.Hash
+			case "expired":
+				f.now = f.now.Add(time.Minute)
+			case "config drift":
+				var cm corev1.ConfigMap
+				f.read("action", &cm)
+				cm.Data["action.json"] += " "
+				if err := f.c.Update(t.Context(), &cm); err != nil {
+					t.Fatal(err)
+				}
+			case "missing snapshot":
+				if err := f.store.Delete(p.Spec.Snapshot.Hash); err != nil {
+					t.Fatal(err)
+				}
+			case "corrupt analysis":
+				path, err := f.store.Path(hash)
+				if err != nil {
+					t.Fatal(err)
+				}
+				file := filepath.Join(path, artifact.AnalysisFile)
+				if err := os.Chmod(file, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(file, []byte("{}"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "replaced input":
+				other, err := f.store.GetAnalysis(hash, artifact.DefaultLimits())
+				if err != nil {
+					t.Fatal(err)
+				}
+				other.Input.Actions[0].ResourceID = "1"
+				m, err := f.store.PutAnalysis(other)
+				if err != nil {
+					t.Fatal(err)
+				}
+				hash = m.ContentHash
+				p.Status.AnalysisArtifactHash = hash
+				if err := f.c.Status().Update(t.Context(), p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r := f.reconciler()
+			m, err := r.ReviewAnalysis(ctx, f.request.NamespacedName, uid, hash)
+			if kind == "current" {
+				if err != nil || m.ContentHash != hash {
+					t.Fatal("current review unavailable", err)
+				}
+			} else if err == nil {
+				t.Fatal("unsafe review accepted")
+			}
+			if kind != "uid" && kind != "hash" {
+				response := r.MaintenancePlanAdmission()(ctx, approvalRequest(t, p))
+				if response.Allowed != (kind == "current") {
+					t.Fatal("admission mismatch", response.Result)
+				}
+			}
+		})
 	}
 }

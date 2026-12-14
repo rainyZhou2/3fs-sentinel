@@ -23,10 +23,7 @@ import (
 	strictjson "sigs.k8s.io/json"
 )
 
-func MaintenancePlanAdmission(now func() time.Time, key []byte) admission.HandlerFunc {
-	if now == nil {
-		now = time.Now
-	}
+func (r *MaintenancePlanReconciler) MaintenancePlanAdmission() admission.HandlerFunc {
 	return func(ctx context.Context, request admission.Request) admission.Response {
 		if ctx.Err() != nil || request.SubResource != "" || (request.Operation != admissionv1.Create && request.Operation != admissionv1.Update) {
 			return admission.Denied("unsupported maintenance plan operation")
@@ -37,7 +34,7 @@ func MaintenancePlanAdmission(now func() time.Time, key []byte) admission.Handle
 		}
 		a := plan.Spec.Approval
 		if request.Operation == admissionv1.Create {
-			if a.Approved || hasIdentity(a) || !validReferences(plan.Spec) {
+			if a.Approved || hasApprovalFields(a) || !validReferences(plan.Spec) {
 				return admission.Denied("create an unapproved plan with valid references")
 			}
 			if plan.Spec.Action.ActionConfigMapRef == nil {
@@ -56,22 +53,31 @@ func MaintenancePlanAdmission(now func() time.Time, key []byte) admission.Handle
 		}
 		expected := old.Spec
 		expected.Approval.Approved = true
-		if old.Spec.Approval.Approved || hasIdentity(old.Spec.Approval) || !reflect.DeepEqual(expected, plan.Spec) || old.Status.Phase != "Simulated" || !old.Status.FeasibleByModel || old.Status.AnalysisArtifactHash == "" {
+		expected.Approval.ReviewedAnalysisHash = old.Status.AnalysisArtifactHash
+		if old.Spec.Approval.Approved || hasApprovalFields(old.Spec.Approval) || !reflect.DeepEqual(expected, plan.Spec) || old.Status.Phase != "Simulated" || !old.Status.FeasibleByModel || old.Status.AnalysisArtifactHash == "" {
 			return admission.Denied("only approval of an unchanged, feasible simulation is allowed")
 		}
 		user := request.UserInfo
 		if strings.TrimSpace(user.Username) == "" || strings.HasPrefix(user.Username, "system:") || !slices.Contains(user.Groups, "3fsrf:approvers") || slices.Contains(user.Groups, "system:unauthenticated") || request.DryRun != nil && *request.DryRun {
 			return admission.Denied("approval requires an authenticated human approver and a live request")
 		}
-		timestamp := metav1.NewTime(now().UTC().Truncate(time.Second))
+		timestamp := metav1.NewTime(r.now().Truncate(time.Second))
 		binding := old.Status.Binding
 		hash, err := specHash(old.Spec)
 		if err != nil || binding.PlanUID != string(old.UID) || binding.Generation != old.Generation || old.Generation <= 0 || binding.SpecHash != hash || binding.InputHash == "" || timestamp.Unix() >= old.Status.ValidUntilUnix || timestamp.Before(&old.Spec.Snapshot.ObservedAt) {
 			return admission.Denied("missing or expired simulation binding")
 		}
+		ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		if len(r.ApprovalKey) < sha256.Size {
+			return admission.Denied("trusted approval is unavailable")
+		}
+		if _, err := r.review(ctx, &old); err != nil {
+			return admission.Denied("reviewed analysis or simulation inputs unavailable or changed")
+		}
 		a.Approver = user.Username
 		a.ApprovedAt = &timestamp
-		proof, err := approvalProof(key, &old, a)
+		proof, err := approvalProof(r.ApprovalKey, &old, a)
 		if err != nil {
 			return admission.Denied("trusted approval is unavailable")
 		}
@@ -80,8 +86,8 @@ func MaintenancePlanAdmission(now func() time.Time, key []byte) admission.Handle
 	}
 }
 
-func hasIdentity(a v1alpha1.ApprovalSpec) bool {
-	return a.Approver != "" || a.ApprovedAt != nil || a.Proof != ""
+func hasApprovalFields(a v1alpha1.ApprovalSpec) bool {
+	return a.ReviewedAnalysisHash != "" || a.Approver != "" || a.ApprovedAt != nil || a.Proof != ""
 }
 
 func validReferences(s v1alpha1.MaintenancePlanSpec) bool {
@@ -117,5 +123,5 @@ func approvalProof(key []byte, plan *v1alpha1.StorageMaintenancePlan, a v1alpha1
 func verifiedApproval(key []byte, p *v1alpha1.StorageMaintenancePlan, now time.Time) bool {
 	a := p.Spec.Approval
 	proof, err := approvalProof(key, p, a)
-	return err == nil && a.Approved && a.Approver != "" && a.ApprovedAt != nil && !a.ApprovedAt.Before(&p.Spec.Snapshot.ObservedAt) && !a.ApprovedAt.Time.After(now) && hmac.Equal([]byte(proof), []byte(a.Proof))
+	return err == nil && a.ReviewedAnalysisHash != "" && a.ReviewedAnalysisHash == p.Status.AnalysisArtifactHash && a.Approved && a.Approver != "" && a.ApprovedAt != nil && !a.ApprovedAt.Before(&p.Spec.Snapshot.ObservedAt) && !a.ApprovedAt.Time.After(now) && hmac.Equal([]byte(proof), []byte(a.Proof))
 }

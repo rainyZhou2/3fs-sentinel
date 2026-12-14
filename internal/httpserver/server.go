@@ -10,14 +10,17 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/3fsrf/3fs-reliability-fabric/internal/model"
 	"github.com/3fsrf/3fs-reliability-fabric/pkg/artifact"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 type CaptureStatus struct {
@@ -35,6 +38,8 @@ type Config struct {
 	Leader         func() bool
 	LatestSnapshot func(context.Context, string) (CaptureStatus, error)
 	PlanSummary    func(context.Context, string) (any, error)
+	Namespace      string
+	PlanAnalysis   func(ctx context.Context, name, uid, hash string) (artifact.Manifest, error)
 }
 type Server struct {
 	config  Config
@@ -59,6 +64,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /snapshot/summary", s.authenticated(http.HandlerFunc(s.summary)))
 	mux.Handle("GET /plans/{name}", s.authenticated(http.HandlerFunc(s.plan)))
 	if s.config.ExportEnabled {
+		mux.Handle("GET /plans/{name}/analysis/export", s.authenticated(http.HandlerFunc(s.analysisExport)))
 		mux.Handle("GET /snapshot/export", s.authenticated(http.HandlerFunc(s.export)))
 	}
 	return http.MaxBytesHandler(mux, 1<<20)
@@ -150,19 +156,45 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	s.archive(w, r, manifest, "snapshot")
+}
+
+func (s *Server) analysisExport(w http.ResponseWriter, r *http.Request) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	name, uid, hash := r.PathValue("name"), query.Get("uid"), query.Get("hash")
+	if err != nil || len(query) != 3 || len(query["uid"]) != 1 || len(query["hash"]) != 1 || len(query["namespace"]) != 1 || len(validation.IsDNS1123Subdomain(name)) != 0 || len(validation.IsDNS1123Label(query.Get("namespace"))) != 0 || strings.TrimSpace(uid) == "" || len(uid) > 128 || !artifact.ValidHash(hash) {
+		writeJSON(w, 400, map[string]string{"error": "plan name, namespace, uid and analysis hash required"})
+		return
+	}
+	if s.config.PlanAnalysis == nil || query.Get("namespace") != s.config.Namespace {
+		writeJSON(w, 404, map[string]string{"error": "plan unavailable"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	m, err := s.config.PlanAnalysis(ctx, name, uid, hash)
+	if err != nil || m.ContentHash != hash || m.APIVersion != model.AnalysisAPIVersion || m.Validate() != nil || !m.Complete || ctx.Err() != nil {
+		writeJSON(w, 409, map[string]string{"error": "analysis unavailable or no longer current"})
+		return
+	}
+	w.Header().Set("X-3fsrf-Age-Seconds", strconv.FormatInt(max(0, int64(time.Since(m.SourceStart).Seconds())), 10))
+	s.archive(w, r, m, "analysis")
+}
+
+func (s *Server) archive(w http.ResponseWriter, r *http.Request, manifest artifact.Manifest, kind string) {
 	path, err := s.config.Store.Path(manifest.ContentHash)
 	if err != nil {
-		writeJSON(w, 404, map[string]string{"error": "snapshot unavailable"})
+		writeJSON(w, 404, map[string]string{"error": "artifact unavailable"})
 		return
 	}
 	root, err := os.OpenRoot(path)
 	if err != nil {
-		writeJSON(w, 404, map[string]string{"error": "snapshot unavailable"})
+		writeJSON(w, 404, map[string]string{"error": "artifact unavailable"})
 		return
 	}
 	defer root.Close()
 	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", "attachment; filename=snapshot.zip")
+	w.Header().Set("Content-Disposition", "attachment; filename="+kind+".zip")
 	zipper := zip.NewWriter(w)
 	sections := append([]artifact.Section{{Path: artifact.ManifestFile, Bytes: -1}}, manifest.Sections...)
 	for _, section := range sections {
@@ -170,12 +202,12 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := writeSection(root, zipper, section); err != nil {
-			slog.Error("snapshot export interrupted", "hash", manifest.ContentHash, "section", section.Name, "error", err)
+			slog.Error("artifact export interrupted", "hash", manifest.ContentHash, "section", section.Name, "error", err)
 			return
 		}
 	}
 	if err := zipper.Close(); err != nil {
-		slog.Error("snapshot export failed", "hash", manifest.ContentHash, "error", err)
+		slog.Error("artifact export failed", "hash", manifest.ContentHash, "error", err)
 	}
 }
 func writeSection(root *os.Root, zipper *zip.Writer, section artifact.Section) error {

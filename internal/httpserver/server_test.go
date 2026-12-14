@@ -28,3 +28,24 @@ func TestScopedQueries(t *testing.T) {
 		}
 	}
 }
+
+func TestAnalysisExportAuth(t *testing.T) {
+	for _, tc := range []struct {
+		enabled bool
+		token   string
+		status  int
+	}{
+		{false, "unit", 404}, {true, "", 401}, {true, "wrong", 403}, {true, "unit", 400},
+	} {
+		h := New(Config{TokenHash: sha256.Sum256([]byte("unit")), ExportEnabled: tc.enabled}).Handler()
+		r := httptest.NewRequest(http.MethodGet, "/plans/proposal/analysis/export", nil)
+		if tc.token != "" {
+			r.Header.Set("Authorization", "Bearer "+tc.token)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != tc.status {
+			t.Errorf("expected %d got %d", tc.status, w.Code)
+		}
+	}
+}

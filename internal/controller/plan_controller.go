@@ -69,7 +69,7 @@ func (r *MaintenancePlanReconciler) Reconcile(ctx context.Context, request ctrl.
 		if status.Phase != "Approved" && (status.Phase != "Simulated" || !status.FeasibleByModel || !verifiedApproval(r.ApprovalKey, &p, r.now())) {
 			return ctrl.Result{}, r.reject(ctx, &p, "UntrustedApproval")
 		}
-	} else if hasIdentity(approval) || status.Phase == "Approved" {
+	} else if hasApprovalFields(approval) || status.Phase == "Approved" {
 		return ctrl.Result{}, r.reject(ctx, &p, "InvalidApproval")
 	}
 	inputs, err := r.resolve(ctx, &p)

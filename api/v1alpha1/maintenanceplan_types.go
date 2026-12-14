@@ -25,9 +25,11 @@ type SnapshotReference struct {
 	ConfigVersion string `json:"configVersion"`
 }
 type ApprovalSpec struct {
-	Required bool   `json:"required"`
-	Approved bool   `json:"approved,omitempty"`
-	Approver string `json:"approver,omitempty"`
+	Required bool `json:"required"`
+	Approved bool `json:"approved,omitempty"`
+	// +kubebuilder:validation:Pattern="^sha256:[0-9a-f]{64}$"
+	ReviewedAnalysisHash string `json:"reviewedAnalysisHash,omitempty"`
+	Approver             string `json:"approver,omitempty"`
 	// +kubebuilder:validation:Pattern="^[0-9a-f]{64}$"
 	Proof      string       `json:"proof,omitempty"`
 	ApprovedAt *metav1.Time `json:"approvedAt,omitempty"`
@@ -54,6 +56,7 @@ type ApprovalStatus struct {
 // +kubebuilder:validation:XValidation:rule="self.clusterRef == oldSelf.clusterRef && self.policyRef == oldSelf.policyRef && self.action == oldSelf.action && self.snapshot == oldSelf.snapshot && self.approval.required == oldSelf.approval.required",message="plan inputs are immutable"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.approval.approved) || !oldSelf.approval.approved || self.approval == oldSelf.approval",message="approval is immutable"
 // +kubebuilder:validation:XValidation:rule="(has(self.approval.approved) && self.approval.approved) ? (has(self.approval.approver) && has(self.approval.approvedAt) && has(self.approval.proof)) : (!has(self.approval.approver) && !has(self.approval.approvedAt) && !has(self.approval.proof))",message="approval requires admission proof"
+// +kubebuilder:validation:XValidation:rule="(has(self.approval.approved) && self.approval.approved) ? (has(self.approval.reviewedAnalysisHash) || (has(oldSelf.approval.approved) && oldSelf.approval.approved)) : !has(self.approval.reviewedAnalysisHash)",message="new approval requires a reviewed analysis hash"
 type MaintenancePlanSpec struct {
 	ClusterRef string            `json:"clusterRef"`
 	PolicyRef  string            `json:"policyRef"`

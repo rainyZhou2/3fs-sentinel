@@ -34,24 +34,31 @@ func publishExport(archive, output, cluster string) (err error) {
 	return os.Rename(staging, output)
 }
 
-func extractZip(archive, staging string) (err error) {
+func extractZip(archive, staging string) error {
+	return extractArtifact(archive, staging, false)
+}
+
+func extractArtifact(archive, staging string, analysis bool) (err error) {
 	reader, err := zip.OpenReader(archive)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, reader.Close()) }()
-	if len(reader.File) > 64 {
+	if len(reader.File) > 64 || analysis && len(reader.File) != 2 {
 		return fmt.Errorf("archive contains too many files")
 	}
 	remaining := uint64(maxExportBytes)
 	limits := artifact.DefaultLimits()
 	for _, file := range reader.File {
 		name := file.Name
+		if analysis && name != artifact.ManifestFile && name != artifact.AnalysisFile {
+			return fmt.Errorf("unexpected analysis archive entry")
+		}
 		maxSize := limits.MaxSectionBytes
 		if name == artifact.ManifestFile {
 			maxSize = limits.MaxManifestBytes
 		}
-		if name == artifact.ClusterFile {
+		if name == artifact.ClusterFile || name == artifact.AnalysisFile {
 			maxSize = int64(limits.MaxRecordBytes) + 1
 		}
 		if !file.Mode().IsRegular() || !filepath.IsLocal(name) || strings.ContainsAny(name, "/\\") || file.UncompressedSize64 > uint64(maxSize) || file.UncompressedSize64 > remaining {

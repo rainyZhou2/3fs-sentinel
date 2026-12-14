@@ -9,11 +9,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
 	"github.com/3fsrf/3fs-reliability-fabric/api/v1alpha1"
+	"github.com/3fsrf/3fs-reliability-fabric/pkg/artifact"
 	"github.com/spf13/cobra"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -33,48 +33,10 @@ func onlineSnapshotExport() *cobra.Command {
 		if _, err := os.Lstat(output); !os.IsNotExist(err) {
 			return exit(2, fmt.Errorf("output already exists or is inaccessible"))
 		}
-		if err := validateHTTPS(server); err != nil {
-			return exit(2, err)
-		}
-		token, err := readToken(tokenFile)
-		if err != nil {
-			return exit(2, err)
-		}
-		endpoint := strings.TrimRight(server, "/") + "/snapshot/export?cluster=" + url.QueryEscape(cluster)
-		request, err := http.NewRequestWithContext(cmd.Context(), http.MethodGet, endpoint, nil)
-		if err != nil {
-			return exit(2, err)
-		}
-		request.Header.Set("Authorization", "Bearer "+token)
-		transport := &http.Client{Timeout: 60 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
-		response, err := transport.Do(request)
-		if err != nil {
-			return exit(5, err)
-		}
-		defer response.Body.Close()
-		if response.StatusCode != http.StatusOK {
-			return exit(5, fmt.Errorf("snapshot export returned HTTP %d", response.StatusCode))
-		}
-		if response.ContentLength > maxExportBytes {
-			return exit(3, fmt.Errorf("export exceeds download limit"))
-		}
-		if err := os.MkdirAll(filepath.Dir(output), 0700); err != nil {
-			return exit(2, err)
-		}
-		temp, err := os.CreateTemp(filepath.Dir(output), ".snapshot-*.zip")
-		if err != nil {
-			return exit(2, err)
-		}
-		defer os.Remove(temp.Name())
-		n, err := io.Copy(temp, io.LimitReader(response.Body, maxExportBytes+1))
-		if err = errors.Join(err, temp.Close()); err != nil {
-			return exit(5, err)
-		}
-		if n > maxExportBytes {
-			return exit(3, fmt.Errorf("export exceeds download limit"))
-		}
-		if err := publishExport(temp.Name(), output, cluster); err != nil {
-			return exit(3, err)
+		if err := downloadArchive(cmd.Context(), server, tokenFile, "/snapshot/export?cluster="+url.QueryEscape(cluster), filepath.Dir(output), maxExportBytes, func(path string) error {
+			return exit(3, publishExport(path, output, cluster))
+		}); err != nil {
+			return err
 		}
 		return printJSON(cmd, map[string]string{"snapshot": output, "verified": "true"})
 	}}
@@ -125,6 +87,7 @@ func onlinePlanApprove() *cobra.Command {
 	command.Flags().StringVar(&namespace, "namespace", "default", "namespace")
 	command.Flags().StringVar(&kubeconfig, "kubeconfig", clientcmd.RecommendedHomeFile, "kubeconfig path")
 	command.Flags().StringVar(&expected, "analysis-hash", "", "require this reviewed analysis hash")
+	_ = command.MarkFlagRequired("analysis-hash")
 	return command
 }
 
@@ -134,16 +97,17 @@ func submitApproval(ctx context.Context, c client.Client, key types.NamespacedNa
 		return exit(5, err)
 	}
 	status := plan.Status
-	if plan.DeletionTimestamp != nil || plan.UID == "" || plan.ResourceVersion == "" || status.Binding.PlanUID != string(plan.UID) || status.Binding.Generation != plan.Generation || status.Phase != "Simulated" || plan.Spec.Approval.Approved || time.Now().Unix() >= status.ValidUntilUnix {
+	if !currentSimulation(&plan) || client.ObjectKeyFromObject(&plan) != key {
 		return exit(4, fmt.Errorf("approval requires a current simulated plan"))
 	}
 	if !status.FeasibleByModel {
 		return exit(10, fmt.Errorf("analysis failed guardrails"))
 	}
-	if !regexp.MustCompile(`^sha256:[0-9a-f]{64}$`).MatchString(status.AnalysisArtifactHash) || (expected != "" && status.AnalysisArtifactHash != expected) {
+	if !artifact.ValidHash(status.AnalysisArtifactHash) || status.AnalysisArtifactHash != expected {
 		return exit(3, fmt.Errorf("missing or mismatched analysis hash"))
 	}
 	plan.Spec.Approval.Approved = true
+	plan.Spec.Approval.ReviewedAnalysisHash = expected
 	return exit(5, c.Update(ctx, &plan))
 }
 
@@ -187,4 +151,63 @@ func validateHTTPS(endpoint string) error {
 		return nil
 	}
 	return fmt.Errorf("controller endpoint must use HTTPS")
+}
+
+func controllerGET(ctx context.Context, server, tokenFile, route string) (*http.Response, error) {
+	if err := validateHTTPS(server); err != nil {
+		return nil, exit(2, err)
+	}
+	token, err := readToken(tokenFile)
+	if err != nil {
+		return nil, exit(2, err)
+	}
+	endpoint := strings.TrimRight(server, "/") + route
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, exit(2, err)
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	transport := &http.Client{Timeout: 60 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
+	response, err := transport.Do(request)
+	if err != nil {
+		return nil, exit(5, err)
+	}
+	return response, nil
+}
+func downloadArchive(ctx context.Context, server, tokenFile, route, parent string, limit int64, consume func(string) error) (result error) {
+	response, err := controllerGET(ctx, server, tokenFile, route)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := response.Body.Close(); err != nil {
+			result = errors.Join(result, err)
+		}
+	}()
+	if response.StatusCode != http.StatusOK {
+		return exit(5, fmt.Errorf("artifact export returned HTTP %d", response.StatusCode))
+	}
+	if response.ContentLength > limit {
+		return exit(3, fmt.Errorf("export exceeds download limit"))
+	}
+	if err := os.MkdirAll(parent, 0700); err != nil {
+		return exit(2, err)
+	}
+	temp, err := os.CreateTemp(parent, ".artifact-*.zip")
+	if err != nil {
+		return exit(2, err)
+	}
+	defer func() {
+		if err := os.Remove(temp.Name()); err != nil {
+			result = errors.Join(result, err)
+		}
+	}()
+	n, err := io.Copy(temp, io.LimitReader(response.Body, limit+1))
+	if err = errors.Join(err, temp.Close()); err != nil {
+		return exit(5, err)
+	}
+	if n > limit {
+		return exit(3, fmt.Errorf("export exceeds download limit"))
+	}
+	return consume(temp.Name())
 }

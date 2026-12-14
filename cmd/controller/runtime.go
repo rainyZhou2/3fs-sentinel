@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"github.com/3fsrf/3fs-reliability-fabric/api/v1alpha1"
+	"github.com/3fsrf/3fs-reliability-fabric/internal/controller"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/httpserver"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/observability"
 	"github.com/3fsrf/3fs-reliability-fabric/pkg/artifact"
@@ -79,7 +80,7 @@ func (h replicaHTTP) Start(ctx context.Context) error {
 		return <-done
 	}
 }
-func registerAPI(ctx context.Context, m ctrl.Manager, store artifact.Store, metrics *observability.Metrics, namespace, address, cert, key string, token []byte, export bool) error {
+func registerAPI(ctx context.Context, m ctrl.Manager, store artifact.Store, reconciler *controller.MaintenancePlanReconciler, metrics *observability.Metrics, namespace, address, cert, key string, token []byte, export bool) error {
 	const idIndex = "spec.clusterID"
 	if err := m.GetFieldIndexer().IndexField(ctx, &v1alpha1.StorageCluster{}, idIndex, func(o client.Object) []string { return []string{o.(*v1alpha1.StorageCluster).Spec.ClusterID} }); err != nil {
 		return err
@@ -136,6 +137,10 @@ func registerAPI(ctx context.Context, m ctrl.Manager, store artifact.Store, metr
 		}
 		status := list.Items[0].Status
 		return httpserver.CaptureStatus{Hash: status.LatestSnapshotHash, Complete: status.SnapshotComplete, SupportedRPCs: status.Capabilities, ConfigVersion: status.ObservedConfigVersion}, nil
+	}
+	config.Namespace = namespace
+	config.PlanAnalysis = func(ctx context.Context, name, uid, hash string) (artifact.Manifest, error) {
+		return reconciler.ReviewAnalysis(ctx, client.ObjectKey{Namespace: namespace, Name: name}, uid, hash)
 	}
 	config.PlanSummary = func(ctx context.Context, name string) (any, error) {
 		var p v1alpha1.StorageMaintenancePlan

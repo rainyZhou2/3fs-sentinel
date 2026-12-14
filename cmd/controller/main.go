@@ -39,7 +39,7 @@ func run() error {
 	tokenFile := flag.String("api-token-file", "", "API token file")
 	cert := flag.String("http-tls-cert", "", "HTTPS certificate")
 	key := flag.String("http-tls-key", "", "HTTPS private key")
-	export := flag.Bool("enable-export", false, "allow authenticated snapshot export")
+	export := flag.Bool("enable-export", false, "allow authenticated snapshot and plan analysis export")
 	certDir := flag.String("webhook-cert-dir", "/tmp/k8s-webhook-server/serving-certs", "admission serving certificates")
 	ca := flag.String("webhook-client-ca", "", "API server client CA filename within certificate directory")
 	proof := flag.String("approval-key-file", "", "shared approval signing key")
@@ -80,15 +80,11 @@ func run() error {
 	opts := ctrl.Options{Scheme: scheme, Cache: cache.Options{DefaultNamespaces: map[string]cache.Config{*ns: {}}, ReaderFailOnMissingInformer: true}, LeaderElection: true, LeaderElectionNamespace: *ns, LeaderElectionID: "3fsrf-controller-leader", LeaderElectionResourceLock: "leases", Metrics: server.Options{BindAddress: "0"}}
 	if approvalKey != nil {
 		ws := webhook.NewServer(webhook.Options{CertDir: *certDir, ClientCAName: *ca})
-		ws.Register("/mutate-storage-maintenance-plan", &admission.Webhook{Handler: controller.MaintenancePlanAdmission(time.Now, approvalKey)})
 		opts.WebhookServer = ws
 	}
 	m, err := ctrl.NewManager(cfg, opts)
 	if err != nil {
 		return err
-	}
-	if approvalKey != nil {
-		m.GetWebhookServer()
 	}
 	ctx := ctrl.SetupSignalHandler()
 	metrics := observability.NewMetrics()
@@ -112,7 +108,10 @@ func run() error {
 	if err := plans.SetupWithManager(m); err != nil {
 		return err
 	}
-	if err := registerAPI(ctx, m, store, metrics, *ns, *addr, *cert, *key, token, *export); err != nil {
+	if approvalKey != nil {
+		m.GetWebhookServer().Register("/mutate-storage-maintenance-plan", &admission.Webhook{Handler: plans.MaintenancePlanAdmission()})
+	}
+	if err := registerAPI(ctx, m, store, plans, metrics, *ns, *addr, *cert, *key, token, *export); err != nil {
 		return err
 	}
 	if *ttl > 0 {

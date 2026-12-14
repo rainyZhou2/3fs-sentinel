@@ -86,7 +86,7 @@ func readPlan(path string, m artifact.Manifest, p model.Policy) (model.Maintenan
 			return plan, errors.Join(err, errors.Join(problems...))
 		}
 		spec := value.Spec
-		if value.APIVersion != v1alpha1.GroupVersion.String() || value.Name == "" || spec.Approval.Approved || spec.Approval.Approver != "" || spec.Approval.Proof != "" || spec.Approval.ApprovedAt != nil || spec.Action.ActionConfigMapRef != nil || (value.Status.Phase != "" && value.Status.Phase != "Pending") {
+		if value.APIVersion != v1alpha1.GroupVersion.String() || value.Name == "" || spec.Approval.Approved || spec.Approval.ReviewedAnalysisHash != "" || spec.Approval.Approver != "" || spec.Approval.Proof != "" || spec.Approval.ApprovedAt != nil || spec.Action.ActionConfigMapRef != nil || (value.Status.Phase != "" && value.Status.Phase != "Pending") {
 			return plan, fmt.Errorf("a pending unapproved plan with inline action is required")
 		}
 		plan.Name = value.Name
