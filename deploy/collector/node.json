@@ -1,0 +1,21 @@
+{
+  "version": "v1",
+  "clusterId": "lab",
+  "listen": "127.0.0.1:9461",
+  "serverTLS": {
+    "caFile": "/etc/3fsrf/collector/clients.crt",
+    "certFile": "/etc/3fsrf/collector/node.crt",
+    "keyFile": "/etc/3fsrf/collector/node.key"
+  },
+  "allowedClientCN": "aggregate",
+  "intervalSeconds": 5,
+  "timeoutSeconds": 3,
+  "maxAgeSeconds": 30,
+  "node": {
+    "placement": {"id": "1", "rack": "rack-a", "networkDomain": "fabric-a"},
+    "devices": [
+      {"kind": "NVMe", "id": "n1-ssd0", "name": "nvme0n1", "diskIndex": 0, "identitySHA256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+      {"kind": "RDMA", "id": "n1-port1", "name": "mlx5_0", "port": 1, "identitySHA256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+    ]
+  }
+}

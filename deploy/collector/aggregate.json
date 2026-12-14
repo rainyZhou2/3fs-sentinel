@@ -1,0 +1,31 @@
+{
+  "version": "v1",
+  "clusterId": "lab",
+  "listen": "127.0.0.1:9462",
+  "serverTLS": {
+    "caFile": "/etc/3fsrf/collector/clients.crt",
+    "certFile": "/etc/3fsrf/collector/telemetry.crt",
+    "keyFile": "/etc/3fsrf/collector/telemetry.key"
+  },
+  "allowedClientCN": "controller",
+  "intervalSeconds": 30,
+  "timeoutSeconds": 45,
+  "maxAgeSeconds": 120,
+  "aggregate": {
+    "gateways": [{
+      "address": "gateway.example.org:9443",
+      "serverName": "gateway.example.org",
+      "tls": {
+        "caFile": "/etc/3fsrf/collector/gateway-ca.crt",
+        "certFile": "/etc/3fsrf/collector/reader.crt",
+        "keyFile": "/etc/3fsrf/collector/reader.key"
+      }
+    }],
+    "nodeTLS": {
+      "caFile": "/etc/3fsrf/collector/node-ca.crt",
+      "certFile": "/etc/3fsrf/collector/aggregate.crt",
+      "keyFile": "/etc/3fsrf/collector/aggregate.key"
+    },
+    "nodes": [{"id": "1", "address": "node-1.example.org:9461"}]
+  }
+}

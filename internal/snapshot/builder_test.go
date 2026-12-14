@@ -38,3 +38,19 @@ func TestCancelled(t *testing.T) {
 		t.Fatal("published cancelled capture")
 	}
 }
+
+func TestBudgetExpiresBeforeSnapshot(t *testing.T) {
+	now := time.Unix(20000, 0)
+	a := source{model.Fragment{Source: "admin", Complete: true, ObservedAt: now, Capabilities: model.CapabilitySet{ConfigVersion: "1"}, Targets: []model.Target{{ID: "1", NodeID: "a", State: model.Serving}}}}
+	rate := 12.
+	expiry := now.Add(time.Second)
+	metric := model.TargetMetrics{TargetID: "1", WindowStart: now.Add(-time.Minute * 30), WindowEnd: now, ReadBPS: &rate, WriteBPS: &rate, SafeReadBPS: &rate, Quality: model.DataQuality{Complete: true, ObservedAt: now, StaleAfter: expiry}}
+	tel := source{model.Fragment{Source: "telemetry", ObservedAt: now, Complete: true, Metrics: []model.TargetMetrics{metric}}}
+	s, err := (Builder{Providers: []provider.Provider{a, tel}, Now: func() time.Time { return now }, MaxSnapshotAge: time.Minute}).Build(t.Context(), "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Quality.Complete || s.Stale(now) || !s.Stale(expiry) {
+		t.Fatalf("snapshot outlives budget or is incomplete: %+v %+v", s.Quality, s.MissingData)
+	}
+}

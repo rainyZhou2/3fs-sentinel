@@ -1,0 +1,53 @@
+{
+  "version": "v1",
+  "clusterId": "lab",
+  "observedAt": "2027-01-15T08:00:00Z",
+  "windowStart": "2027-01-15T07:30:00Z",
+  "windowEnd": "2027-01-15T08:00:00Z",
+  "recoveryProgress": [
+    {
+      "id": "sync-1",
+      "chainId": "9",
+      "chainVersion": "6",
+      "sourceTargetId": "101",
+      "destinationTargetId": "102",
+      "networkPathId": "p",
+      "totalBytes": 18446744073709551615,
+      "completedBytes": 18446744073709551605
+    }
+  ],
+  "paths": [
+    {
+      "id": "p",
+      "targetIds": ["101", "102"],
+      "production": {"startBytes": 18446744073709515615, "endBytes": 18446744073709551615, "startEpoch": "net1", "endEpoch": "net1"},
+      "safeCapacityBps": 100,
+      "measuredAt": "2027-01-15T07:00:00Z",
+      "validUntil": "2027-01-15T08:00:30Z"
+    }
+  ],
+  "targets": [
+    {
+      "id": "101",
+      "read": {"startBytes": 10, "endBytes": 54010, "startEpoch": "src1", "endEpoch": "src1"},
+      "write": {"startBytes": 3, "endBytes": 3, "startEpoch": "src1", "endEpoch": "src1"},
+      "backgroundRead": {"startBytes": 1, "endBytes": 1, "startEpoch": "src1", "endEpoch": "src1"},
+      "backgroundWrite": {"startBytes": 2, "endBytes": 2, "startEpoch": "src1", "endEpoch": "src1"},
+      "safeReadBps": 100,
+      "safeWriteBps": 100,
+      "measuredAt": "2027-01-15T07:00:00Z",
+      "validUntil": "2027-01-15T09:00:00Z"
+    },
+    {
+      "id": "102",
+      "read": {"startBytes": 10, "endBytes": 10, "startEpoch": "dst1", "endEpoch": "dst1"},
+      "write": {"startBytes": 0, "endBytes": 0, "startEpoch": "dst1", "endEpoch": "dst1"},
+      "backgroundRead": {"startBytes": 0, "endBytes": 0, "startEpoch": "dst1", "endEpoch": "dst1"},
+      "backgroundWrite": {"startBytes": 0, "endBytes": 1800, "startEpoch": "dst1", "endEpoch": "dst1"},
+      "safeReadBps": 100,
+      "safeWriteBps": 100,
+      "measuredAt": "2027-01-15T07:00:00Z",
+      "validUntil": "2027-01-15T09:00:00Z"
+    }
+  ]
+}

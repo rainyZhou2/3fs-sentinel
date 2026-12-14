@@ -7,6 +7,8 @@
 
 基线来自 [ListNodes](https://github.com/deepseek-ai/3FS/blob/e23f2af/src/client/cli/admin/ListNodes.cc)、[ListTargets](https://github.com/deepseek-ai/3FS/blob/e23f2af/src/client/cli/admin/ListTargets.cc)、[ListChainTables](https://github.com/deepseek-ai/3FS/blob/e23f2af/src/client/cli/admin/ListChainTables.cc)、[ListChains](https://github.com/deepseek-ai/3FS/blob/e23f2af/src/client/cli/admin/ListChains.cc) 和 [Printer](https://github.com/deepseek-ai/3FS/blob/e23f2af/src/client/cli/common/Printer.cc)。输出使用按字节计宽的空格分列。全局链列表的 `ReferencedBy` 会截断，也没有版本。按表查询每次强制刷新路由，当前固定命令接口没有批量读取多张表的参数。Gateway 的 release 由运维声明，无法证明二进制来源。
 
+拓扑指纹已包含 Target 的 DiskIndex。缺失值与索引 0 分开，双轮采集或重复记录出现索引冲突时拒绝完整观测。升级后重新核对脱敏夹具的预期摘要，保留旧工具及旧记录用于历史比对。
+
 ## 离线回归
 
 在仓库根目录执行。第一条只读内置合成样本。第二条额外要求外部目录存在、非空且所有版本都通过。外部目录必须是已复核、只含脱敏样本的绝对路径。

@@ -46,10 +46,11 @@ func (p Parser) Parse(ctx context.Context, r io.Reader, accept func(model.Target
 		}
 		var disk *int64
 		if row[6] != "N/A" {
-			value, err := strconv.ParseInt(row[6], 10, 64)
+			index, err := strconv.ParseUint(row[6], 10, 32)
 			if err != nil {
 				return fmt.Errorf("target %s disk index: %w", row[0], err)
 			}
+			value := int64(index)
 			disk = &value
 		}
 		used, err := strconv.ParseUint(row[7], 10, 64)
@@ -62,7 +63,8 @@ func (p Parser) Parse(ctx context.Context, r io.Reader, accept func(model.Target
 		}
 		target := model.Target{ID: row[0], NodeID: nodeID, DiskIndex: disk, RawPublicState: row[3], RawLocalState: row[4], State: model.NormalizeState(row[3]), UsedSizeBytes: &used, Quality: model.DataQuality{Source: "admin_cli/list-targets", ObservedAt: p.ObservedAt, Complete: true, Confidence: "TopologyDerived", MappingVersion: model.StateMappingV1}}
 		if previous, ok := seen[target.ID]; ok {
-			if previous.NodeID != target.NodeID || previous.RawPublicState != target.RawPublicState || previous.RawLocalState != target.RawLocalState {
+			diskChanged := (previous.DiskIndex == nil) != (disk == nil) || disk != nil && *previous.DiskIndex != *disk
+			if diskChanged || previous.NodeID != target.NodeID || previous.RawPublicState != target.RawPublicState || previous.RawLocalState != target.RawLocalState {
 				return fmt.Errorf("conflicting rows for target %s", target.ID)
 			}
 			continue

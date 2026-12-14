@@ -26,3 +26,18 @@ func TestMetricOwnership(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscardTelemetryOnTopologyDrift(t *testing.T) {
+	for _, pin := range []string{"captured", "changed", ""} {
+		s := &model.ClusterSnapshot{ClusterID: "lab", Capabilities: model.CapabilitySet{TopologyFingerprint: "captured"}, Targets: []model.Target{{ID: "t", NodeID: "n"}}}
+		f := model.Fragment{Source: "telemetry", Capabilities: model.CapabilitySet{TopologyFingerprint: pin}, Targets: []model.Target{{ID: "t", NodeID: "n", PhysicalDevice: "ssd"}}, Paths: []model.PathHealth{{Path: "DataPath", State: "Healthy"}}}
+		mergeFragment(s, f)
+		if pin == "changed" {
+			if len(s.MissingData) != 1 || s.Targets[0].PhysicalDevice != "" || len(s.Paths) != 0 || !s.ConfigChangedDuringCapture {
+				t.Fatal("stale mapping or path leaked into snapshot")
+			}
+		} else if len(s.MissingData) != 0 || s.Targets[0].PhysicalDevice != "ssd" || len(s.Paths) != 1 {
+			t.Fatal("lost matching or legacy telemetry")
+		}
+	}
+}

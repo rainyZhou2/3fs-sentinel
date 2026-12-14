@@ -121,9 +121,9 @@ func (b Builder) Build(ctx context.Context, clusterID string) (*model.ClusterSna
 		snapshot.ConfigChangedDuringCapture = true
 		snapshot.MissingData = append(snapshot.MissingData, model.MissingData{Source: "snapshot-builder", Resource: clusterID, Field: "configVersion", Reason: "no authoritative config version"})
 	}
-	reconcileEvidence(snapshot)
 	snapshot.Quality.ObservedAt = snapshot.ObservedAt
 	snapshot.Quality.StaleAfter = snapshot.ObservedAt.Add(b.MaxSnapshotAge)
+	reconcileEvidence(snapshot)
 	if snapshot.Stale(now) {
 		snapshot.MissingData = append(snapshot.MissingData, model.MissingData{Source: "snapshot-builder", Field: "observedAt", Reason: "observation expired"})
 	}
@@ -144,6 +144,13 @@ func (b Builder) Build(ctx context.Context, clusterID string) (*model.ClusterSna
 }
 
 func mergeFragment(snapshot *model.ClusterSnapshot, fragment model.Fragment) {
+	// The aggregate collector and this snapshot each query the admin plane.
+	// A disk reassignment between those captures invalidates all dependencies.
+	if pin := fragment.Capabilities.TopologyFingerprint; fragment.Source == "telemetry" && pin != "" && pin != snapshot.Capabilities.TopologyFingerprint {
+		conflict(snapshot, fragment.Source, snapshot.ClusterID, "topologyFingerprint")
+		snapshot.ConfigChangedDuringCapture = true
+		return
+	}
 	if fragment.Source == "admin" {
 		snapshot.Nodes = fragment.Nodes
 		snapshot.Targets = fragment.Targets

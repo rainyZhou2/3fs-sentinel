@@ -8,7 +8,7 @@ import (
 	"github.com/3fsrf/3fs-reliability-fabric/internal/model"
 )
 
-type progress struct {
+type Progress struct {
 	ID           string   `json:"id"`
 	ChainID      string   `json:"chainId"`
 	ChainVersion string   `json:"chainVersion"`
@@ -20,7 +20,7 @@ type progress struct {
 	Limit        *float64 `json:"policyLimitBps,omitempty"`
 }
 
-type pathBudget struct {
+type PathBudget struct {
 	ID         string    `json:"id"`
 	Targets    []string  `json:"targetIds"`
 	Start      time.Time `json:"windowStart"`
@@ -33,11 +33,11 @@ func validID(id string) bool {
 	return id != "" && len(id) <= 128 && strings.TrimSpace(id) == id && !strings.ContainsAny(id, "\x00\n\r")
 }
 
-func (v report) discover(f *model.Fragment) error {
+func (v Report) discover(f *model.Fragment) error {
 	if len(v.Progress)+len(v.Tasks) > 1024 || len(v.Budgets) > 1024 || len(v.Progress) != 0 && len(v.Tasks) != 0 {
 		return fmt.Errorf("ambiguous or excessive recovery observations")
 	}
-	paths := map[string]pathBudget{}
+	paths := map[string]PathBudget{}
 	members := map[string]map[string]bool{}
 	for _, p := range v.Budgets {
 		if !validID(p.ID) || members[p.ID] != nil || len(p.Targets) < 2 || len(p.Targets) > 4096 || p.Start.IsZero() || !p.End.After(p.Start) || p.End.After(v.Observed) || p.Production != nil && *p.Production < 0 || p.Capacity != nil && *p.Capacity < 0 {

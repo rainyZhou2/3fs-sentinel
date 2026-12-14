@@ -1,6 +1,7 @@
 package telemetry
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -59,45 +61,58 @@ func (p Provider) Collect(ctx context.Context, in model.CollectInput) (model.Fra
 	return decode(resp.Body, in.ClusterID, time.Now().UTC())
 }
 
-type device struct {
-	ID          string   `json:"id"`
-	Kind        string   `json:"kind"`
-	Healthy     *bool    `json:"healthy"`
-	Latency     *float64 `json:"latencyP99Ms,omitempty"`
-	Wear        *float64 `json:"wearPercent,omitempty"`
-	Retransmits *float64 `json:"retransmitsPerSecond,omitempty"`
-	Throughput  *float64 `json:"bytesPerSecond,omitempty"`
-	Errors      *float64 `json:"errorsPerSecond,omitempty"`
-	Congestion  *float64 `json:"congestionRatio,omitempty"`
+type Device struct {
+	ID          string     `json:"id"`
+	NodeID      string     `json:"nodeId,omitempty"`
+	Observed    *time.Time `json:"observedAt,omitempty"`
+	Kind        string     `json:"kind"`
+	Healthy     *bool      `json:"healthy"`
+	Latency     *float64   `json:"latencyP99Ms,omitempty"`
+	Wear        *float64   `json:"wearPercent,omitempty"`
+	Retransmits *float64   `json:"retransmitsPerSecond,omitempty"`
+	Throughput  *float64   `json:"bytesPerSecond,omitempty"`
+	Errors      *float64   `json:"errorsPerSecond,omitempty"`
+	Congestion  *float64   `json:"congestionRatio,omitempty"`
 }
-type nodeMapping struct {
+type NodeMapping struct {
 	ID            string `json:"id"`
 	Rack          string `json:"rack"`
 	NetworkDomain string `json:"networkDomain"`
 }
-type targetMapping struct {
+type TargetMapping struct {
 	ID     string `json:"id"`
 	NodeID string `json:"nodeId"`
 	Device string `json:"physicalDevice"`
 }
-type report struct {
-	Progress        []progress             `json:"recoveryProgress,omitempty"`
-	Budgets         []pathBudget           `json:"recoveryPaths,omitempty"`
-	Nodes           []nodeMapping          `json:"nodes,omitempty"`
-	Targets         []targetMapping        `json:"targets,omitempty"`
-	Domains         []model.FailureDomain  `json:"failureDomains,omitempty"`
-	Version         string                 `json:"version"`
-	Cluster         string                 `json:"clusterId"`
-	Observed        time.Time              `json:"observedAt"`
-	Devices         []device               `json:"devices"`
-	DataPathHealthy *bool                  `json:"dataPathHealthy,omitempty"`
-	Metrics         []model.TargetMetrics  `json:"metrics,omitempty"`
-	Tasks           []model.RecoveryTask   `json:"recoveries,omitempty"`
-	Workloads       []model.WorkloadRecord `json:"workloads,omitempty"`
+
+var fingerprintPattern = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+
+type ReadProbe struct {
+	Observed time.Time `json:"observedAt"`
+	Healthy  *bool     `json:"healthy"`
+	Mode     string    `json:"mode"`
+}
+
+type Report struct {
+	ReadProbe           *ReadProbe             `json:"readProbe,omitempty"`
+	TopologyFingerprint string                 `json:"topologyFingerprint,omitempty"`
+	Progress            []Progress             `json:"recoveryProgress,omitempty"`
+	Budgets             []PathBudget           `json:"recoveryPaths,omitempty"`
+	Nodes               []NodeMapping          `json:"nodes,omitempty"`
+	Targets             []TargetMapping        `json:"targets,omitempty"`
+	Domains             []model.FailureDomain  `json:"failureDomains,omitempty"`
+	Version             string                 `json:"version"`
+	Cluster             string                 `json:"clusterId"`
+	Observed            time.Time              `json:"observedAt"`
+	Devices             []Device               `json:"devices"`
+	DataPathHealthy     *bool                  `json:"dataPathHealthy,omitempty"`
+	Metrics             []model.TargetMetrics  `json:"metrics,omitempty"`
+	Tasks               []model.RecoveryTask   `json:"recoveries,omitempty"`
+	Workloads           []model.WorkloadRecord `json:"workloads,omitempty"`
 }
 
 func decode(r io.Reader, cluster string, now time.Time) (model.Fragment, error) {
-	var v report
+	var v Report
 	const limit = 16 << 20
 	data, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil || len(data) > limit {
@@ -107,11 +122,14 @@ func decode(r io.Reader, cluster string, now time.Time) (model.Fragment, error) 
 	if err != nil || len(issues) > 0 || v.Cluster != cluster || v.Version != "v1" || v.Observed.IsZero() || v.Observed.After(now) || len(v.Nodes)+len(v.Targets)+len(v.Devices)+len(v.Workloads)+len(v.Metrics)+len(v.Tasks)+len(v.Progress) == 0 {
 		return model.Fragment{}, fmt.Errorf("invalid telemetry report")
 	}
+	if v.TopologyFingerprint != "" && !fingerprintPattern.MatchString(v.TopologyFingerprint) {
+		return model.Fragment{}, fmt.Errorf("invalid telemetry topology fingerprint")
+	}
 	if err := aiworkload.Validate(v.Workloads); err != nil {
 		return model.Fragment{}, err
 	}
-	q := model.DataQuality{Source: "telemetry", ObservedAt: v.Observed, Complete: true, Confidence: "MetricEstimated"}
-	f := model.Fragment{Source: q.Source, Complete: true, ObservedAt: v.Observed, Workloads: v.Workloads, Recoveries: v.Tasks, Metrics: v.Metrics}
+	q := model.DataQuality{Source: "telemetry", ObservedAt: v.Observed, Complete: true, Confidence: "MetricEstimated", RawReference: v.TopologyFingerprint}
+	f := model.Fragment{Source: q.Source, Capabilities: model.CapabilitySet{TopologyFingerprint: v.TopologyFingerprint}, Complete: true, ObservedAt: v.Observed, Workloads: v.Workloads, Recoveries: v.Tasks, Metrics: v.Metrics}
 	nodes, targets := map[string]bool{}, map[string]bool{}
 	for _, n := range v.Nodes {
 		if n.ID == "" || nodes[n.ID] || n.Rack == "" && n.NetworkDomain == "" {
@@ -139,9 +157,46 @@ func decode(r io.Reader, cluster string, now time.Time) (model.Fragment, error) 
 		}
 	}
 	f.Paths = append(f.Paths, path)
+	if p := v.ReadProbe; p != nil {
+		if p.Healthy == nil || p.Observed.IsZero() || p.Observed.After(now) || p.Mode != "direct" && p.Mode != "buffered" {
+			return model.Fragment{}, fmt.Errorf("invalid read probe")
+		}
+		state := "Healthy"
+		if !*p.Healthy {
+			state = "Degraded"
+			f.Paths[0].State = state
+		}
+		if p.Observed.Before(f.ObservedAt) {
+			f.ObservedAt = p.Observed
+		}
+		if p.Observed.Before(f.Paths[0].ObservedAt) {
+			f.Paths[0].ObservedAt = p.Observed
+			f.Paths[0].Quality.ObservedAt = p.Observed
+		}
+		probeQuality := q
+		probeQuality.ObservedAt = p.Observed
+		f.Paths = append(f.Paths, model.PathHealth{Path: "ReadProbe", State: state, ObservedAt: p.Observed, Quality: probeQuality, Detail: fmt.Sprintf(`{"mode":"%s"}`, p.Mode)})
+	}
 	seen := map[string]bool{}
 	for _, d := range v.Devices {
 		id := d.Kind + "/" + d.ID
+		if d.NodeID != "" && !nodes[d.NodeID] {
+			return model.Fragment{}, fmt.Errorf("unknown device node")
+		}
+		deviceQuality := q
+		if d.Observed != nil {
+			if d.Observed.IsZero() || d.Observed.After(now) {
+				return model.Fragment{}, fmt.Errorf("invalid device observation time")
+			}
+			deviceQuality.ObservedAt = *d.Observed
+			if d.Observed.Before(f.ObservedAt) {
+				f.ObservedAt = *d.Observed
+			}
+			if d.Observed.Before(f.Paths[0].ObservedAt) {
+				f.Paths[0].ObservedAt = *d.Observed
+				f.Paths[0].Quality.ObservedAt = *d.Observed
+			}
+		}
 		if d.ID == "" || len(d.ID) > 128 || strings.ContainsAny(d.ID, "/\n\r") || seen[id] || d.Healthy == nil || d.Kind != "NVMe" && d.Kind != "RDMA" {
 			return model.Fragment{}, fmt.Errorf("invalid device observation")
 		}
@@ -163,10 +218,15 @@ func decode(r io.Reader, cluster string, now time.Time) (model.Fragment, error) 
 			state = "Degraded"
 			f.Paths[0].State = state
 		}
-		f.Paths = append(f.Paths, model.PathHealth{Path: id, State: state, Detail: string(detail), Quality: q, ObservedAt: v.Observed})
+		f.Paths = append(f.Paths, model.PathHealth{Path: id, State: state, Detail: string(detail), Quality: deviceQuality, ObservedAt: deviceQuality.ObservedAt})
 	}
 	if err := f.BindMetricObservations(v.Observed); err != nil {
 		return model.Fragment{}, err
+	}
+	for _, m := range f.Metrics {
+		if expiry := m.Quality.StaleAfter; !expiry.IsZero() && !now.Before(expiry) {
+			return model.Fragment{}, fmt.Errorf("expired telemetry measurement")
+		}
 	}
 	for _, w := range f.Workloads {
 		if w.WindowEnd.After(v.Observed) {
@@ -174,4 +234,18 @@ func decode(r io.Reader, cluster string, now time.Time) (model.Fragment, error) 
 		}
 	}
 	return f, nil
+}
+
+// Encode checks collector output against the same wire limits and evidence
+// rules that will apply on ingest.
+func (v Report) Encode(now time.Time) ([]byte, model.Fragment, error) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return nil, model.Fragment{}, err
+	}
+	f, err := decode(bytes.NewReader(data), v.Cluster, now)
+	if err != nil {
+		return nil, model.Fragment{}, err
+	}
+	return data, f, nil
 }

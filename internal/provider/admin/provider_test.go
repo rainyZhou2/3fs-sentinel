@@ -39,6 +39,10 @@ func (f *fixture) Stream(_ context.Context, name string, q *v1.QueryRequest) (io
 				s = strings.Replace(s, "[x]", "[z]", 1)
 			}
 		}
+	case "disk-moved":
+		if name == "list-targets" && f.capture == 2 {
+			s = strings.Replace(s, "0          12", "1          12", 1)
+		}
 	case "dirty":
 		if f.capture == 2 {
 			s = strings.ReplaceAll(s, "17(UPTODATE)", "17(DIRTY)   ")
@@ -79,7 +83,7 @@ func (f *fixture) Stream(_ context.Context, name string, q *v1.QueryRequest) (io
 	return io.NopCloser(strings.NewReader(s)), nil
 }
 func TestCapture(t *testing.T) {
-	for _, mode := range []string{"", "tags-drift", "dirty", "disconnect", "version", "interrupted", "mismatch", "count", "replicas", "preference", "state"} {
+	for _, mode := range []string{"", "disk-moved", "tags-drift", "dirty", "disconnect", "version", "interrupted", "mismatch", "count", "replicas", "preference", "state"} {
 		t.Run("capture-"+mode, func(t *testing.T) {
 			f := &fixture{change: mode}
 			p := Provider{Endpoints: []Endpoint{{}}, Dial: func(context.Context, Endpoint) (Client, error) { return f, nil }}

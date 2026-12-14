@@ -86,6 +86,9 @@ func testReleases(t *testing.T, dir, evidence string) {
 				if target.RawPublicState == "" || target.RawLocalState == "" {
 					t.Fatal("lost raw target state")
 				}
+				if evidence == "synthetic" && want.Release == "e23f2af" && (target.DiskIndex == nil || *target.DiskIndex != 0) {
+					t.Fatal("fixture disk index zero was dropped or changed")
+				}
 				if target.State == model.Unknown {
 					unknown++
 				}

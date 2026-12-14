@@ -54,6 +54,13 @@ func reconcileEvidence(s *model.ClusterSnapshot) {
 			s.MissingData = append(s.MissingData, model.MissingData{Source: "snapshot-builder", Resource: t.ID, Field: "chainTraffic", Reason: reason})
 			continue
 		}
+		// Only the latest reconciled total (including its position inputs) bounds a new capture.
+		if len(latest) > 0 {
+			expiry := latest[0].Quality.StaleAfter
+			if !expiry.IsZero() && expiry.Before(s.Quality.StaleAfter) {
+				s.Quality.StaleAfter = expiry
+			}
+		}
 		if len(latest) < 2 {
 			continue
 		}

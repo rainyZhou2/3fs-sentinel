@@ -7,6 +7,7 @@ import (
 	"io"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -319,7 +320,11 @@ func fingerprint(fragment model.Fragment) string {
 	}
 	value := versioned{Release: fragment.Capabilities.Release}
 	for _, t := range fragment.Targets {
-		value.Targets = append(value.Targets, t.ID+"@"+t.NodeID+"@"+t.RawPublicState+"@"+t.RawLocalState)
+		disk := "N/A"
+		if t.DiskIndex != nil {
+			disk = strconv.FormatInt(*t.DiskIndex, 10)
+		}
+		value.Targets = append(value.Targets, t.ID+"@"+t.NodeID+"@"+disk+"@"+t.RawPublicState+"@"+t.RawLocalState)
 	}
 	sort.Strings(value.Targets)
 	for _, node := range fragment.Nodes {
