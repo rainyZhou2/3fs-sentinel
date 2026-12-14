@@ -33,8 +33,12 @@ jobs:
         run: go run ./test/scale -iterations 2 -soak 1s
       - name: Verify offline image contents
         run: |
+          builder=$(docker buildx create --driver docker-container \
+            --driver-opt image=moby/buildkit@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c)
+          trap 'docker buildx rm "$builder"' EXIT
+          docker buildx inspect --bootstrap --timeout 3m "$builder"
           for arch in arm64 amd64; do
-            make oci ARCH="$arch"
+            BUILDX_BUILDER="$builder" make oci ARCH="$arch"
           done
       - name: Check source, both Linux builds and OCI archives
         run: |
