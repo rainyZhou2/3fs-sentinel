@@ -1,5 +1,12 @@
 # 只读控制面运行手册
 
+## 版本与验收入口
+
+- 使用 Go 1.26.12 或兼容的更新工具链。[兼容矩阵与管理采集压测](../test/compatibility/README.md) 列出双轮查询的预算、限流、合成及脱敏样本的区别。新 Gateway 的每身份默认值为 6 RPC/s，升级前按管理端实测能力配置，二进制与 systemd 单元须成对切换。
+- [只读 Lab 配置](../test/lab/README.md) 包含 `3fsrctl doctor`、事件实测对照和恢复时间校准。建议前检查新鲜度、位置覆盖和检查结果。[共享 Target 和同步证据](../test/evidence/README.md) 规定了 tagChains、recoveryProgress 与 recoveryPaths 的口径。
+- [计划复核](../test/review/README.md) 包含 inspect、diff、explain、export 和审批绑定。启用导出将同时开放快照与计划分析，升级前复查所有 Token 持有者。暂停审批，备份后先更新 StorageMaintenancePlan CRD，再更新所有 Controller 和 CLI。新审批必须填写 spec.approval.reviewedAnalysisHash。新模型 recovery-v3 需要重新采集和模拟。保留 v2 程序与数据供历史复核。回退时先停写并归档新对象，保留扩展 Schema，避免裁剪哈希或丢失历史凭证。
+- 发布前分别执行[跨节点共享卷验收](../test/ha/README.md)、[规模与长稳检查](../test/scale/README.md)及[扫描、签名与验签](../test/packaging/README.md)。
+
 ## 管理网络
 
 为每个 3FS 集群准备至少两条独立的管理访问路径，在管理节点安装匹配版本的 admin_cli 和 3fsrf-admin-gateway。为 systemd 单元创建无登录权限的 3fsrf 用户和组，检查 [单元文件](../deploy/systemd/3fsrf-admin-gateway.service) 中的路径。在 /etc/3fsrf/gateway.env 中配置 CLUSTER_ID、LISTEN、RELEASE、ALLOWED_CLIENTS 和 ADMIN_CLI。监听地址必须限定在管理网络，ALLOWED_CLIENTS 是逗号分隔的客户端证书 CN 列表，ADMIN_CLI 是受信任的绝对路径。禁止在环境中放管理凭证。

@@ -27,7 +27,7 @@
 
 ## 快速上手
 
-准备 Go 1.26 和 Make，在仓库根目录执行以下命令。合成测试无需集群、凭证或 GPU。
+准备 Go 1.26.12 和 Make，在仓库根目录执行以下命令。合成测试无需集群、凭证或 GPU。
 
 ```sh
 make build
@@ -136,15 +136,19 @@ bin/3fsrctl optimize-table "$TABLE_ID" --version "$TABLE_VERSION" \
 
 [运行与回滚手册](operations.md) · [Prometheus 告警](../deploy/monitoring/alerts.yaml) · [Grafana 面板](../deploy/monitoring/dashboard.json)
 
+通过 [doctor 与 Lab 对照](../test/lab/README.md) 检查推荐前提并比较实测结果。审批前[复核计划](../test/review/README.md)并绑定所读分析的哈希。导出开关同时控制快照与分析包。更新 CRD 和模拟器前请阅读[升级顺序](operations.md)。
+
 ## 验证
 
 | 命令 | 范围 |
 |---|---|
-| `make verify` | Go 静态检查、测试、竞态检测、构建、模块检查和 Helm 渲染。需要 Helm。 |
+| `make verify` | Go 静态检查、测试、竞态检测、构建、模块检查和 Helm 渲染。含共享卷与签名本机测试。需要 Helm、Python 3 和 OpenSSL。 |
 | `make integration KUBEBUILDER_ASSETS="$KUBEBUILDER_ASSETS"` | 在隔离的 API Server 和 etcd 环境验证 mTLS、主副本切换和 CLI 重放。需要 envtest 二进制和本机回环网络。 |
 | `make scale` | 至少 20 轮合成快照构建和节点故障模拟。 |
 | `make linux ARCH=amd64` | 构建 Linux 静态二进制，也支持 `arm64`。 |
 | `make oci ARCH=arm64` | 构建本地 Controller 镜像归档并校验内容。需要 Docker Buildx 和 Python 3。 |
+
+[兼容矩阵](../test/compatibility/README.md) · [流量与恢复证据](../test/evidence/README.md) · [共享卷](../test/ha/README.md) · [长稳](../test/scale/README.md) · [扫描与签名](../test/packaging/README.md)
 
 本地测试使用合成的 3FS 管理输出和单机共享目录。生产上线前仍需用真实数据校准模型，验证跨节点存储及故障切换、准入和权限，并完成长稳测试和安全评审。
 

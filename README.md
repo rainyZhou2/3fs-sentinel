@@ -27,7 +27,7 @@ In this [synthetic cluster](test/scale/synthetic.go), every affected chain still
 
 ## Quick start
 
-Run from the repository root with Go 1.26 and Make. This synthetic check requires no cluster, credentials, or GPUs.
+Run from the repository root with Go 1.26.12 and Make. This synthetic check requires no cluster, credentials, or GPUs.
 
 ```sh
 make build
@@ -136,15 +136,19 @@ Topology alone cannot confirm physical placement, capacity, or end-to-end health
 
 [Operations guide (中文)](docs/operations.md) · [Prometheus alerts](deploy/monitoring/alerts.yaml) · [Grafana dashboard](deploy/monitoring/dashboard.json)
 
+Use [doctor and lab comparisons](test/lab/README.md) to check recommendation prerequisites and compare predictions with measurements. [Review the analysis](test/review/README.md) before submitting its exact hash for approval. Export grants access to both snapshots and analyses. Check the [upgrade sequence](docs/operations.md) before changing CRDs or the simulator.
+
 ## Verification
 
 | Command | Scope |
 |---|---|
-| `make verify` | Go checks, tests, race detector, builds, module checks, and Helm rendering. Requires Helm. |
+| `make verify` | Go checks, tests, race detector, builds, module checks, and Helm rendering. Includes local RWX and signing checks. Requires Helm, Python 3 and OpenSSL. |
 | `make integration KUBEBUILDER_ASSETS="$KUBEBUILDER_ASSETS"` | Isolated API server and etcd, mTLS, leader failover, and CLI replay. Requires envtest binaries and loopback access. |
 | `make scale` | At least 20 synthetic snapshot and failure simulation runs. |
 | `make linux ARCH=amd64` | Static Linux binaries. Also supports `arm64`. |
 | `make oci ARCH=arm64` | Local Controller image archive and content verification. Requires Docker Buildx and Python 3. |
+
+[Compatibility matrix](test/compatibility/README.md) · [Telemetry](test/evidence/README.md) · [Shared storage](test/ha/README.md) · [Soak](test/scale/README.md) · [Security and signing](test/packaging/README.md)
 
 Local tests use synthetic 3FS output and a shared directory on one host. Production rollout still requires live data calibration, cross-node storage and failover tests, admission and permission checks, soak testing, and security review.
 
