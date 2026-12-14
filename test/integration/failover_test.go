@@ -215,5 +215,30 @@ func TestLeaderFailover(t *testing.T) {
 		}
 		return cluster.Status.LatestSnapshotHash != first && cluster.Status.SnapshotComplete
 	})
+	// Keep the previous publication intact while the volume is unavailable.
+	store := filepath.Join(dir, "store")
+	saved := filepath.Join(dir, "detached")
+	checked(t, os.Rename(store, saved))
+	checked(t, os.WriteFile(store, []byte("unavailable"), 0600))
+	last := cluster.Status.LatestSnapshotHash
+	waitFor(func() bool {
+		if err := c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster); err != nil {
+			return false
+		}
+		_, summary := read(1-leader, "/snapshot/summary?cluster=lab")
+		_, caps := read(1-leader, "/capabilities?cluster=lab")
+		return cluster.Status.ConsecutiveFailures > 0 && !cluster.Status.SnapshotComplete &&
+			cluster.Status.LatestSnapshotHash == last && summary == "" && strings.Contains(caps, `"lastCaptureComplete":false`)
+	})
+	checked(t, os.Remove(store))
+	checked(t, os.Rename(saved, store))
+	waitFor(func() bool {
+		if err := c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster); err != nil {
+			return false
+		}
+		isLeader, body := read(1-leader, "/snapshot/summary?cluster=lab")
+		return isLeader && cluster.Status.SnapshotComplete && cluster.Status.ConsecutiveFailures == 0 &&
+			cluster.Status.LatestSnapshotHash != last && strings.Contains(body, cluster.Status.LatestSnapshotHash)
+	})
 	t.Log(fmt.Sprintf("replica %d took over and published a new snapshot", 1-leader))
 }

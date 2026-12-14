@@ -20,3 +20,22 @@ func TestRejectInvalidShape(t *testing.T) {
 		t.Error("accepted undersized topology")
 	}
 }
+
+func TestSoakGates(t *testing.T) {
+	r := report{Iterations: 20, ElapsedSeconds: 86400, StartGoroutines: 3, EndGoroutines: 3, MaxRSSBytes: 100, CaptureP95MS: 60000, SimulationP95MS: 15000}
+	if err := r.check(100, 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []func(*report){
+		func(v *report) { v.EndGoroutines++ },
+		func(v *report) { v.MaxRSSBytes++ },
+		func(v *report) { v.CaptureP95MS++ },
+		func(v *report) { v.SimulationP95MS++ },
+	} {
+		b := r
+		change(&b)
+		if b.check(100, 0) == nil {
+			t.Fatal("unreported budget breach")
+		}
+	}
+}

@@ -3,14 +3,20 @@
 ```sh
 go test -race ./test/scale
 go run ./test/scale -iterations 20 -soak 5s
-go run ./test/scale -iterations 1 -soak 24h
+make soak
 ```
 
 第二条命令至少运行 20 轮且至少持续 5 秒。第三条命令用于 24 小时验证，本次未运行。每轮串行生成一个新快照，写入独立临时目录，读取并校验，删除该 Artifact，运行一次节点故障模拟，再采集一次独立 Prometheus Registry。临时目录残留、重放结果哈希不一致、指标序列数量变化、缺失利用率或故障未触发角色保护都会导致失败。测试还注入重复目标、乱序输入、截断文件和版本跳变。运行上限为 100,000 轮，单轮上下文期限 3 分钟，同步文件读写结束后检查取消。
 
 合成模型含 128 个节点，每节点 16 块 SSD，每块 6 个 Target。100,000 条三副本 Chain 轮流选择连续三个节点，在各节点轮转 Target。100 个表承载 5,000 个显式映射的 Checkpoint 记录，1% 标记为 SLO 违约。每个位置赋予 1 B/s 读和写，Target 的读写安全容量各为 10,000 B/s，背景流量为零。仅对节点 0 故障涉及的 Chain 提供分位置流量，其余提供 Target 总量。固定时间和单次采集并发度 1，覆盖本地 Builder、Artifact、Graph、Analyzer、Simulator 和指标导出。此工作负载没有网络采集、真实设备、恢复任务或优化器。
 
-## 2026-12-14 本地记录
+## 2026-12-14 recovery-v3 本地记录
+
+Darwin arm64、Go 1.26.12、GOMAXPROCS 10。执行 `make scale`，20 轮共 27.67 秒。构建 P95 为 915.90 ms，单节点模拟 P95 为 345.98 ms，影响 2,344 条链。进程峰值 RSS 为 477,970,432 B，开始和结束时各 3 个 Goroutine。结果哈希为 `sha256:a9aafdaaa1bcaabc2694cc5b15baa69b24bcb240a3b0bea032dea9e151971f34`。本机数据仅用于同口径复测。
+
+至少 20 轮后检查构建与模拟 P95 是否分别超过 60 秒和 15 秒。`make soak` 每分钟向标准错误输出进度，最终向标准输出写入 JSON 并检查峰值 RSS 不超过 4 GiB、结束时 Goroutine 数不超过初始值。须同时保存两路输出和退出码。中断、超过样本上限、未达到时长或预算超限都不能验收。
+
+## 2026-12-14 recovery-v2 历史记录
 
 Darwin arm64、Go 1.26.2、GOMAXPROCS 10，使用第二条命令。20 轮共 25.74 秒，P95 取升序第 19 个样本，无预热剔除。
 

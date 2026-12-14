@@ -42,7 +42,12 @@ func main() {
 func execute() (err error) {
 	iterations := flag.Int("iterations", 3, "minimum sample count (1 to 1000)")
 	soak := flag.Duration("soak", 0, "minimum wall duration (up to 24h)")
+	rss := flag.Int64("max-rss-bytes", 0, "optional process RSS gate, bytes (zero disables)")
+	growth := flag.Int("max-goroutine-growth", -1, "allowed end minus start goroutines (-1 disables)")
 	flag.Parse()
+	if *rss < 0 || *growth < -1 {
+		return fmt.Errorf("invalid soak budgets")
+	}
 	if flag.NArg() != 0 {
 		return fmt.Errorf("unexpected positional arguments")
 	}
@@ -57,7 +62,20 @@ func execute() (err error) {
 	if err != nil {
 		return err
 	}
-	return json.NewEncoder(os.Stdout).Encode(result)
+	return errors.Join(json.NewEncoder(os.Stdout).Encode(result), result.check(*rss, *growth))
+}
+
+func (r report) check(rss int64, growth int) error {
+	if rss > 0 && r.MaxRSSBytes > rss {
+		return fmt.Errorf("peak RSS budget exceeded")
+	}
+	if growth >= 0 && r.EndGoroutines-r.StartGoroutines > growth {
+		return fmt.Errorf("goroutine growth exceeded")
+	}
+	if r.Iterations >= 20 && (r.CaptureP95MS > 60000 || r.SimulationP95MS > 15000) {
+		return fmt.Errorf("synthetic P95 exceeds MVP budget")
+	}
+	return nil
 }
 
 func run(ctx context.Context, root string, d shape, iterations int, soak time.Duration) (report, error) {
@@ -70,6 +88,7 @@ func run(ctx context.Context, root string, d shape, iterations int, soak time.Du
 	runtime.ReadMemStats(&before)
 	metrics := observability.NewMetrics()
 	var capture, simulate []time.Duration
+	lastReport := start
 	for r.Iterations < iterations || time.Since(start) < soak {
 		if r.Iterations >= 100000 {
 			return report{}, fmt.Errorf("soak exceeded 100000 sample budget")
@@ -83,6 +102,14 @@ func run(ctx context.Context, root string, d shape, iterations int, soak time.Du
 		capture = append(capture, buildTime)
 		simulate = append(simulate, simulationTime)
 		r.Iterations++
+		if time.Since(lastReport) >= time.Minute {
+			var stats runtime.MemStats
+			runtime.ReadMemStats(&stats)
+			if err := json.NewEncoder(os.Stderr).Encode(map[string]any{"iterations": r.Iterations, "elapsedSeconds": time.Since(start).Seconds(), "heapBytes": stats.HeapAlloc, "goroutines": runtime.NumGoroutine(), "metricSeries": r.MetricSeries, "resultHash": r.ResultHash}); err != nil {
+				return report{}, err
+			}
+			lastReport = time.Now()
+		}
 	}
 	r.ElapsedSeconds = time.Since(start).Seconds()
 	runtime.GC()
