@@ -32,3 +32,26 @@ func TestPlanAction(t *testing.T) {
 		t.Fatal("accepted inline and referenced action")
 	}
 }
+
+func TestBoundedBatchAction(t *testing.T) {
+	valid := v1alpha1.PlanAction{Type: "EvaluateMaintenanceBatch", NodeIDs: []string{"a", "b"}, SecondaryNodeID: "c"}
+	if _, err := PlanAction(valid, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, nodes := range [][]string{{}, {"a", "a"}, {"a", "c"}, {"b", "a"}, {" "}, make([]string, 65)} {
+		invalid := valid
+		invalid.NodeIDs = nodes
+		if _, err := PlanAction(invalid, nil); err == nil {
+			t.Fatal("invalid batch accepted", nodes)
+		}
+	}
+	invalid := valid
+	invalid.NodeID = "other"
+	if _, err := PlanAction(invalid, nil); err == nil {
+		t.Fatal("multiple action scopes")
+	}
+	invalid.Type = "FailNode"
+	if _, err := PlanAction(invalid, nil); err == nil {
+		t.Fatal("batch fields in single action")
+	}
+}

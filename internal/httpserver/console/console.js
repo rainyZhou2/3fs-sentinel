@@ -8,7 +8,7 @@ const riskNames = {
   PreferredFailureDomainShared:"未满足优选故障域", RecoveryInProgress:"正在恢复", StateUnknown:"状态未知"
 };
 const statuses = {Serving:"服务中", Syncing:"同步中", Offline:"离线", Unknown:"未知"};
-const actions = {EvaluateMaintenance:"节点维护",FailNode:"节点故障",FailSSD:"SSD 故障",FailRack:"机架故障",FailNetworkDomain:"网络域故障"};
+const actions = {EvaluateMaintenance:"节点维护",EvaluateMaintenanceBatch:"批次维护",FailNode:"节点故障",FailSSD:"SSD 故障",FailRack:"机架故障",FailNetworkDomain:"网络域故障"};
 const messages = {
   unauthorized:"请检查访问凭据。", forbidden:"访问凭据无效，请重新输入。",
   busy:"查询繁忙，稍后重试。",cluster_unavailable:"找不到唯一集群，请核对集群 ID。",
@@ -113,13 +113,13 @@ async function load(route,params,render,connecting=false) {
   const controller=new AbortController();
   request=controller;
   const timeout=setTimeout(()=>controller.abort("timeout"),35000);
-  const isPlan=route==="plans";
+  const isPlan=route==="plans"||route==="rejoin";
   const args=new URLSearchParams({cluster,...params});
   if (!isPlan && route!=="overview" && meta) {
     args.set("hash",meta.snapshotHash);
     args.set("policyHash",meta.policyHash);
   }
-  const path=isPlan ? "../plans/"+encodeURIComponent(params.name) : "../api/v1/"+route+"?"+args;
+  const path=route==="rejoin" ? "../api/v1/plans/"+encodeURIComponent(params.name)+"/rejoin?"+new URLSearchParams({uid:params.uid,hash:params.hash}) : isPlan ? "../plans/"+encodeURIComponent(params.name) : "../api/v1/"+route+"?"+args;
   const output=connecting ? $("login-error") : $("error");
   output.textContent="";
   const pending=el("div","empty","正在查询…");
@@ -363,14 +363,26 @@ function tool(key,params) {
   const form=el("form","toolbar");
   const choice=select(actions,params.action,"模拟动作");
   const submit=el("button","primary",sim?"运行模拟":"查询计划");
-  if (sim) {form.append(choice);submit.id="run";}
+  const secondary=field("额外故障节点（可选）");
+  if (sim) {
+    form.append(choice);submit.id="run";
+    choice.onchange=()=>{
+      const batch=choice.value==="EvaluateMaintenanceBatch";
+      secondary.hidden=!batch;
+      input.placeholder=batch?"节点 ID，用英文逗号分隔":"资源 ID";
+      input.maxLength=batch?512:128;
+    };
+    choice.onchange();
+  }
   else {
     input.pattern="[a-z0-9]([a-z0-9.\\-]*[a-z0-9])?";
     input.maxLength=253;
   }
-  form.append(input,submit);
+  form.append(input);
+  if(sim) form.append(secondary);
+  form.append(submit);
   const result=el("div","stack");
-  const note=sim?"只在独立快照副本上模拟单个资源。不会创建计划或修改集群。":
+  const note=sim?"批次维护可同时选择多个节点，额外故障单独评估。模拟不会创建计划或修改集群。":
     "查询命名空间 "+(meta.namespace||"（当前）")+" 中计划的最新状态。该计划可能属于其他集群或快照。";
   content.append(el("div","panel stack",el("p","",note),form),result);
   updateAge();
@@ -384,9 +396,10 @@ function tool(key,params) {
     result.replaceChildren();
     const id=input.value.trim();
     const args=sim?{action:choice.value,id,offset}:{name:id};
+    if (sim && !secondary.hidden && secondary.value.trim()) args.secondary=secondary.value.trim();
     load(key,args,data=>{
       if (sim) simulation(result,data,run);
-      else plan(result,data);
+      else plan(result,data,id);
     });
   }
   form.onsubmit=event=>{event.preventDefault();run(0);};
@@ -395,21 +408,34 @@ function simulation(result,data,run) {
   const stages=data.maintenance?.stages||[];
   const checks=data.checks.filter(check=>!stages.some(stage=>stage.name===check.dimension));
   const lines=[...stages,...checks].map(item=>[item.name||item.dimension,state(item.status),item.reasons?.join(" · ")||"—"]);
+  const stress=data.maintenance?.secondaryProjection;
+  if (stress) lines.push(["额外故障 · "+stress.node,stress.feasibleByModel?"通过":"阻断",stress.checks.flatMap(c=>c.reasons||[]).join(" · ")||"—"]);
   const counts={"失效 Target":data.failedTargets,"受影响复制链":data.affectedChains,"受影响链表":data.affectedTables,
     "风险链变化":number(data.atRiskBefore)+" → "+number(data.atRiskAfter)};
   if (data.maintenance) counts["链头或链尾受影响"]=data.maintenance.roleRisks;
-  result.append(el("section","panel",el("div","row",el("h2","",actions[data.action.type]+" · "+data.action.resourceId),
+  result.append(el("section","panel",el("div","row",el("h2","",actions[data.action.type]+" · "+(data.action.nodeIDs?.join(", ")||data.action.resourceId)),
     data.feasibleByModel?badge("模型可行","good"):badge("模型未通过","bad")),facts(counts)),
     el("div","panel list",table(["阶段 / 检查项","结果","依据"],lines)),
     el("h2","","受影响复制链"),list("simulate",data.impacts,run));
 }
-function plan(result,data) {
+function plan(result,data,name) {
   const verified=value=>value===true?"是":value===false?"否":"未记录";
   result.append(el("section","panel",el("div","row",el("h2","","计划状态"),state(data.phase)),
     facts({"受影响复制链":data.affected?.chains,"受影响 Target":data.affected?.targets,
       "模型可行":verified(data.feasibleByModel),"人工审批":verified(data.approval?.approvedByHuman),
       "管理端接受":verified(data.acceptedByMgmtd),"集群已观察":verified(data.observedInCluster),
       "性能验证":verified(data.performanceValidated),"分析 SHA-256":data.analysisArtifactHash})));
+  if (data.approval?.approvedByHuman && data.binding?.planUID && data.analysisArtifactHash && data.batchNodes?.length) {
+    const check=el("button","primary","复核批准批次的恢复状态");
+    const details=el("div","stack");
+    result.append(el("div","panel stack",facts({"维护节点":data.batchNodes.join(", "),"额外故障":data.secondaryNode||"无"}),check,details));
+    check.onclick=()=>{
+      details.replaceChildren();
+      load("rejoin",{name,uid:data.binding.planUID,hash:data.analysisArtifactHash},v=>{
+        details.append(facts({"当前恢复条件":v.rejoined?"满足":"未满足","核验节点":v.nodes.join(", "),"新快照":v.after,"有效期":timestamp(v.validUntil),"原因":v.reasons?.join(" · ")||"—"}));
+      });
+    };
+  }
   if (data.risks?.length) result.append(el("div","panel list",table(["级别","风险","说明"],data.risks.map(r=>[r.severity,r.reason,r.summary]))));
   if (data.conditions?.length) result.append(el("div","panel list",table(["条件","状态","原因"],data.conditions.map(c=>[c.type,c.status,c.reason]))));
 }

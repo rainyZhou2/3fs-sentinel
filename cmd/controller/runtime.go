@@ -84,15 +84,18 @@ func (h replicaHTTP) Start(ctx context.Context) error {
 }
 
 // CRD status omits false values. Only a completed analysis carries a decision.
-func planStatus(status v1alpha1.StorageMaintenancePlanStatus) any {
+func planStatus(plan *v1alpha1.StorageMaintenancePlan) any {
+	status := plan.Status
 	var decision *bool
 	if status.AnalysisArtifactHash != "" || status.Phase == "Simulated" || status.Phase == "Approved" {
 		decision = &status.FeasibleByModel
 	}
 	return struct {
 		v1alpha1.StorageMaintenancePlanStatus
-		Decision *bool `json:"feasibleByModel,omitempty"`
-	}{status, decision}
+		BatchNodes []string `json:"batchNodes,omitempty"`
+		Secondary  string   `json:"secondaryNode,omitempty"`
+		Decision   *bool    `json:"feasibleByModel,omitempty"`
+	}{status, plan.Spec.Action.NodeIDs, plan.Spec.Action.SecondaryNodeID, decision}
 }
 
 func registerAPI(ctx context.Context, m ctrl.Manager, store artifact.Store, reconciler *controller.MaintenancePlanReconciler, metrics *observability.Metrics, namespace, address, cert, key string, token []byte, export bool) error {
@@ -169,12 +172,15 @@ func registerAPI(ctx context.Context, m ctrl.Manager, store artifact.Store, reco
 	config.PlanAnalysis = func(ctx context.Context, name, uid, hash string) (artifact.Manifest, error) {
 		return reconciler.ReviewAnalysis(ctx, client.ObjectKey{Namespace: namespace, Name: name}, uid, hash)
 	}
+	config.Rejoin = func(ctx context.Context, name, uid, hash string) (any, error) {
+		return reconciler.ReviewRejoin(ctx, client.ObjectKey{Namespace: namespace, Name: name}, uid, hash)
+	}
 	config.PlanSummary = func(ctx context.Context, name string) (any, error) {
 		var p v1alpha1.StorageMaintenancePlan
 		if err := m.GetClient().Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &p); err != nil {
 			return nil, err
 		}
-		return planStatus(p.Status), nil
+		return planStatus(&p), nil
 	}
 	server := &http.Server{Addr: address, Handler: httpserver.New(config).Handler(), TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13}}
 	return m.Add(replicaHTTP{server, cert, key, m.GetCache().WaitForCacheSync})

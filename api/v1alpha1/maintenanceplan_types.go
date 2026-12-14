@@ -6,8 +6,14 @@ import (
 )
 
 type PlanAction struct {
-	// +kubebuilder:validation:Enum=FailNode;FailSSD;FailRack;FailNetworkDomain;SetTargetState;SimulateNodeMaintenance;EvaluateMaintenance;AddRecoveryLoad;EvaluateChainCandidate
-	Type               string                       `json:"type"`
+	// +kubebuilder:validation:Enum=FailNode;FailSSD;FailRack;FailNetworkDomain;SetTargetState;SimulateNodeMaintenance;EvaluateMaintenance;AddRecoveryLoad;EvaluateChainCandidate;EvaluateMaintenanceBatch
+	Type string `json:"type"`
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:items:MaxLength=128
+	NodeIDs []string `json:"nodeIDs,omitempty"`
+	// +kubebuilder:validation:MaxLength=128
+	SecondaryNodeID    string                       `json:"secondaryNodeID,omitempty"`
 	NodeID             string                       `json:"nodeID,omitempty"`
 	SSDID              string                       `json:"ssdID,omitempty"`
 	RackID             string                       `json:"rackID,omitempty"`

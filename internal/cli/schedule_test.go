@@ -117,3 +117,26 @@ func TestMaintenanceConflictAndRejoin(t *testing.T) {
 	check(10, post)
 	check(4, before)
 }
+
+func TestMaintenanceBatchReview(t *testing.T) {
+	s := batchSnapshot(t, time.Now().UTC().Truncate(time.Second))
+	dir := writeLabSnapshot(t, s)
+	args := []string{"plan", "schedule", "--input", dir, "--node", "b", "--secondary-node", "e"}
+	schedule := runCLI(t, 0, args...)
+	generate := func(data []byte, code int) []byte {
+		return runCLI(t, code, "plan", "batch", "--input", dir, "--schedule", writePlan(t, string(data)), "--name", "wave-one", "--batch", "1")
+	}
+	cr := generate(schedule, 0)
+	if !bytes.Contains(cr, []byte("EvaluateMaintenanceBatch")) || !bytes.Contains(cr, []byte("secondaryNodeID")) {
+		t.Fatalf("missing stress %s", cr)
+	}
+	analysis := filepath.Join(t.TempDir(), "analysis")
+	out := runCLI(t, 0, "plan", "simulate", "--input", dir, "-f", writePlan(t, string(cr)), "-o", analysis)
+	if !bytes.Contains(out, []byte("secondaryProjection")) {
+		t.Fatal(string(out))
+	}
+	runCLI(t, 0, "plan", "replay", "--input", dir, "--analysis", analysis)
+	generate(bytes.Replace(schedule, []byte(`"node": "e"`), []byte(`"node": "a"`), 1), 4)
+	bad := bytes.Replace(cr, []byte(`"secondaryNodeID": "e"`), []byte(`"secondaryNodeID": "a"`), 1)
+	runCLI(t, 10, "plan", "simulate", "--input", dir, "-f", writePlan(t, string(bad)))
+}

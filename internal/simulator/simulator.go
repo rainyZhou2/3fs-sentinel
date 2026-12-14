@@ -31,6 +31,9 @@ func (Simulator) Simulate(ctx context.Context, snapshot *model.ClusterSnapshot, 
 	if input.ChainConfigVersion != snapshot.ConfigVersion {
 		return model.AnalysisBundle{}, fmt.Errorf("chain config version mismatch")
 	}
+	if len(input.Actions) == 1 && input.Actions[0].Type == model.EvaluateMaintenanceBatch {
+		return simulateBatch(ctx, snapshot, input)
+	}
 	bundle := model.AnalysisBundle{ClusterID: snapshot.ClusterID, ObservedAt: snapshot.ObservedAt, SnapshotCreatedAt: snapshot.CreatedAt, APIVersion: model.AnalysisAPIVersion, SnapshotHash: input.SnapshotHash, ChainConfigVersion: input.ChainConfigVersion, PolicyHash: input.PolicyHash, SimulatorVersion: input.SimulatorVersion, Seed: input.Seed, Input: input, ChunkLevelVerified: false, Limitations: []string{"chunkLevelVerified=false", "no mgmtd configuration change was executed"}}
 	baseGraph, err := graph.Build(snapshot)
 	if err != nil {

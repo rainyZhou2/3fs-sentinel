@@ -1,0 +1,24 @@
+# 逐批人工复核
+
+先确保所有消费者都已升级，安装新版 StorageMaintenancePlan CRD，给 StorageCluster 固定 observation.policyRef。启用原有的审批 Webhook、签名和审批者权限。新动作 EvaluateMaintenanceBatch 仅接受按字典序排列的 1 至 64 个不同 nodeIDs，secondaryNodeID 必须在本批之外。线上批次要求人工批准，不接收外置动作 ConfigMap。批准仅针对建议，不能执行实际维护。
+
+从[排批输出](README.md)中选取一个可行批次。每一批都需最新观测。命令按 batches 数组从 1 开始选择，核对排批摘要、原始快照、策略与模拟版本，在输出待审批 CR 前重算主场景和可选的额外故障。排批摘要只用于发现内容变化，仍须核对来源和审批时的实际分析包。
+
+```sh
+bin/3fsrctl plan batch --input "$BEFORE" --policy "$POLICY" \
+  --schedule schedule.json --batch 1 --name "$PLAN" --namespace "$NS" > plan.json
+bin/3fsrctl plan simulate --input "$BEFORE" --policy "$POLICY" -f plan.json -o "$ANALYSIS"
+```
+
+由变更流程通过 Kubernetes 提交 plan.json。按[在线评审流程](../review/README.md)检查并批准该计划的 analysisArtifactHash。primaryHash 是主场景内容摘要，secondaryProjection.hash 是第二个场景摘要。实际审批绑定的是包含这两项检查结果、动作和输入修订的整份分析包。额外故障不会扩大批准的维护范围。任一场景阻断时禁止人工批准。控制台影响模拟中可选批次维护，逗号分隔节点 ID，单独填写额外故障节点。
+
+维护由外部变更流程完成。在独立工单中记录执行人、实际变更和完成时间。保留计划、控制器签名密钥和引用的快照，通过 plan get 查询 UID 与批准的分析摘要。获取新观测后在维护计划页复核或运行以下命令。
+
+```sh
+bin/3fsrctl plan review-rejoin "$PLAN" --server "$SERVER" --token-file "$TOKEN_FILE" \
+  --uid "$PLAN_UID" --analysis-hash "$APPROVED_HASH"
+```
+
+GET /api/v1/plans/{name}/rejoin 需明确 uid、hash。成功响应返回原批准批次的节点集合、前后快照、策略、有效期、检查结果及 rejoined。新快照会使旧建议进入 Superseded，仍可核验已生效的历史签名。策略修订、集群身份、绑定摘要或检查期间最新观测变化都会拒绝。恢复条件不满足时 CLI 退出 10。核验只证明当前条件，不能证明实际发生过下线。结果随观测变化，工单须保存当次核验输出。重新排批并为下一批创建新计划，禁止连续复用旧批次。
+
+回退时先停用批次提交流程，保存审批与核验工件，归档或清理已处理的批次对象后再降级消费者与 CRD。旧版只支持单资源计划。保留对应版本的 CLI 用于回放。

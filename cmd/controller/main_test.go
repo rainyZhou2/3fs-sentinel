@@ -37,7 +37,7 @@ func TestPlanDecisionJSON(t *testing.T) {
 		ok    bool
 		want  string
 	}{{"Simulated", false, "false"}, {"Approved", true, "true"}, {"Pending", false, ""}} {
-		raw, err := json.Marshal(planStatus(v1.StorageMaintenancePlanStatus{Phase: tc.phase, FeasibleByModel: tc.ok}))
+		raw, err := json.Marshal(planStatus(&v1.StorageMaintenancePlan{Status: v1.StorageMaintenancePlanStatus{Phase: tc.phase, FeasibleByModel: tc.ok}}))
 		if err != nil || strings.Contains(string(raw), "feasibleByModel") != (tc.want != "") || tc.want != "" && !strings.Contains(string(raw), `"feasibleByModel":`+tc.want) {
 			t.Fatalf("%s: %s %v", tc.phase, raw, err)
 		}

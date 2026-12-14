@@ -16,6 +16,12 @@ func PlanAction(spec v1alpha1.PlanAction, config []byte) (model.Action, error) {
 	}
 	action := model.Action{Type: kind}
 	switch kind {
+	case model.EvaluateMaintenanceBatch:
+		if spec.ActionConfigMapRef != nil {
+			return model.Action{}, fmt.Errorf("maintenance batch must be inline")
+		}
+		action.NodeIDs, action.SecondaryNodeID = spec.NodeIDs, spec.SecondaryNodeID
+		spec.NodeIDs, spec.SecondaryNodeID = nil, ""
 	case model.FailNode, model.EvaluateMaintenance:
 		action.ResourceID, spec.NodeID = spec.NodeID, ""
 	case model.FailSSD:
@@ -31,7 +37,7 @@ func PlanAction(spec v1alpha1.PlanAction, config []byte) (model.Action, error) {
 	default:
 		return model.Action{}, fmt.Errorf("unsupported plan action")
 	}
-	if spec.NodeID != "" || spec.RackID != "" || spec.SSDID != "" || spec.NetworkDomainID != "" || spec.TargetID != "" || spec.State != "" {
+	if spec.NodeIDs != nil || spec.SecondaryNodeID != "" || spec.NodeID != "" || spec.RackID != "" || spec.SSDID != "" || spec.NetworkDomainID != "" || spec.TargetID != "" || spec.State != "" {
 		return model.Action{}, fmt.Errorf("unexpected plan action fields")
 	}
 	if ref := spec.ActionConfigMapRef; ref != nil {

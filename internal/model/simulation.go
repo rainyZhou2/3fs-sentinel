@@ -5,18 +5,21 @@ import "time"
 type ActionType string
 
 const (
-	FailSSD                ActionType = "FailSSD"
-	FailNode               ActionType = "FailNode"
-	FailRack               ActionType = "FailRack"
-	FailNetworkDomain      ActionType = "FailNetworkDomain"
-	SetTargetState         ActionType = "SetTargetState"
-	AddRecoveryLoad        ActionType = "AddRecoveryLoad"
-	EvaluateMaintenance    ActionType = "EvaluateMaintenance"
-	EvaluateChainCandidate ActionType = "EvaluateChainCandidate"
+	FailSSD                  ActionType = "FailSSD"
+	FailNode                 ActionType = "FailNode"
+	FailRack                 ActionType = "FailRack"
+	FailNetworkDomain        ActionType = "FailNetworkDomain"
+	SetTargetState           ActionType = "SetTargetState"
+	AddRecoveryLoad          ActionType = "AddRecoveryLoad"
+	EvaluateMaintenanceBatch ActionType = "EvaluateMaintenanceBatch"
+	EvaluateMaintenance      ActionType = "EvaluateMaintenance"
+	EvaluateChainCandidate   ActionType = "EvaluateChainCandidate"
 )
 
 type Action struct {
 	Type            ActionType     `json:"type"`
+	NodeIDs         []string       `json:"nodeIDs,omitempty"`
+	SecondaryNodeID string         `json:"secondaryNodeID,omitempty"`
 	ResourceID      string         `json:"resourceId,omitempty"`
 	TargetID        string         `json:"targetId,omitempty"`
 	State           ServingState   `json:"state,omitempty"`
@@ -63,11 +66,20 @@ type MaintenanceStage struct {
 	Reasons []string `json:"reasons,omitempty"`
 }
 
+type SecondaryProjection struct {
+	Node     string             `json:"node"`
+	Hash     string             `json:"hash"`
+	Feasible bool               `json:"feasibleByModel"`
+	Stages   []MaintenanceStage `json:"stages"`
+	Checks   []FeasibilityCheck `json:"checks"`
+}
 type MaintenanceAssessment struct {
-	Nodes        []string           `json:"nodes"`
-	RoleRisks    int                `json:"roleRisks"`
-	SharedChains int                `json:"sharedChains"`
-	Stages       []MaintenanceStage `json:"stages"`
+	PrimaryHash  string               `json:"primaryHash,omitempty"`
+	Secondary    *SecondaryProjection `json:"secondaryProjection,omitempty"`
+	Nodes        []string             `json:"nodes"`
+	RoleRisks    int                  `json:"roleRisks"`
+	SharedChains int                  `json:"sharedChains"`
+	Stages       []MaintenanceStage   `json:"stages"`
 }
 
 type AnalysisBundle struct {

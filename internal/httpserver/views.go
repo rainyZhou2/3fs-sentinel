@@ -207,7 +207,7 @@ func (v view) recoveries(ctx context.Context, g *graph.Graph) (any, error) {
 }
 
 func (v view) simulate(ctx context.Context) (any, error) {
-	action := model.Action{Type: model.ActionType(v.Get("action")), ResourceID: v.Get("id")}
+	action := v.action()
 	result, err := (simulator.Simulator{}).Simulate(ctx, v.snapshot, model.SimulationInput{
 		SnapshotHash: v.hash, ChainConfigVersion: v.snapshot.ConfigVersion, PolicyHash: v.policyHash,
 		Policy: v.policy, SimulatorVersion: simulator.Version, Actions: []model.Action{action},

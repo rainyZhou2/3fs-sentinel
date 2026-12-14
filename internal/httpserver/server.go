@@ -49,6 +49,7 @@ type Config struct {
 	Ready          func() bool
 	Leader         func() bool
 	LatestSnapshot func(context.Context, string) (CaptureStatus, error)
+	Rejoin         func(ctx context.Context, name, uid, hash string) (any, error)
 	PlanSummary    func(context.Context, string) (any, error)
 	Namespace      string
 	PlanAnalysis   func(ctx context.Context, name, uid, hash string) (artifact.Manifest, error)
@@ -74,6 +75,7 @@ func (s *Server) Handler() http.Handler {
 	}
 	mux.Handle("GET /capabilities", s.authenticated(http.HandlerFunc(s.capabilities)))
 	mux.Handle("GET /snapshot/summary", s.authenticated(http.HandlerFunc(s.summary)))
+	mux.Handle("GET /api/v1/plans/{name}/rejoin", s.authenticated(http.HandlerFunc(s.reviewRejoin)))
 	mux.Handle("GET /plans/{name}", s.authenticated(http.HandlerFunc(s.plan)))
 	if s.config.ExportEnabled {
 		s.registerConsole(mux)
@@ -273,4 +275,25 @@ func configure(server *http.Server) {
 	server.WriteTimeout = 60 * time.Second
 	server.IdleTimeout = 90 * time.Second
 	server.MaxHeaderBytes = 1 << 20
+}
+
+func (s *Server) reviewRejoin(w http.ResponseWriter, r *http.Request) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	name, uid, hash := r.PathValue("name"), q.Get("uid"), q.Get("hash")
+	if err != nil || len(q) != 2 || len(q["uid"]) != 1 || len(q["hash"]) != 1 || len(validation.IsDNS1123Subdomain(name)) != 0 || len(uid) > 128 || strings.TrimSpace(uid) == "" || !artifact.ValidHash(hash) {
+		writeJSON(w, 400, map[string]string{"error": "invalid_plan_identity"})
+		return
+	}
+	if s.config.Rejoin == nil {
+		writeJSON(w, 503, map[string]string{"error": "rejoin_unavailable"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	v, err := s.config.Rejoin(ctx, name, uid, hash)
+	if err != nil || ctx.Err() != nil {
+		writeJSON(w, 409, map[string]string{"error": "approval_or_observation_changed"})
+		return
+	}
+	writeJSON(w, 200, v)
 }

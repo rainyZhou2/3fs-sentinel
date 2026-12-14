@@ -274,3 +274,27 @@ func TestTransientPolicyRead(t *testing.T) {
 		consoleGet(t, h, p+"?cluster=east", "unit", 503)
 	}
 }
+
+func TestBatchSimulationAndRejoinQueries(t *testing.T) {
+	c, hash := testConsole(t, 0)
+	c.Rejoin = func(_ context.Context, name, uid, h string) (any, error) {
+		if name != "first" || uid != "p" || h != hash {
+			return nil, errors.New("unexpected plan")
+		}
+		return map[string]bool{"rejoined": true}, nil
+	}
+	h := New(c).Handler()
+	path := "/api/v1/simulate?cluster=east&hash=" + hash
+	body := consoleGet(t, h, path+"&action=EvaluateMaintenanceBatch&id=first&secondary=second", "unit", 200)
+	if !strings.Contains(body.Body.String(), "secondaryProjection") {
+		t.Fatal(body.Body.String())
+	}
+	for _, filter := range []string{"&action=EvaluateMaintenanceBatch&id=first,first", "&action=EvaluateMaintenanceBatch&id=first&secondary=first", "&action=FailNode&id=first&secondary=second"} {
+		consoleGet(t, h, path+filter, "unit", 400)
+	}
+	endpoint := "/api/v1/plans/first/rejoin?uid=p&hash=" + hash
+	consoleGet(t, h, endpoint, "", 401)
+	consoleGet(t, h, endpoint+"&uid=x", "unit", 400)
+	consoleGet(t, h, strings.Replace(endpoint, "uid=p", "uid=q", 1), "unit", 409)
+	consoleGet(t, h, endpoint, "unit", 200)
+}

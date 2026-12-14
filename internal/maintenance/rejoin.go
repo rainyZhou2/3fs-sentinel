@@ -8,17 +8,21 @@ import (
 
 	"github.com/3fsrf/3fs-reliability-fabric/internal/graph"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/model"
+	"github.com/3fsrf/3fs-reliability-fabric/internal/planner"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/simulator"
 )
 
 type Verification struct {
-	Nodes      []string                 `json:"nodes"`
-	Before     string                   `json:"beforeHash"`
-	After      string                   `json:"afterHash"`
-	PolicyHash string                   `json:"policyHash"`
-	Rejoined   bool                     `json:"rejoined"`
-	Reasons    []string                 `json:"reasons,omitempty"`
-	Checks     []model.FeasibilityCheck `json:"checks"`
+	PlanUID      string                   `json:"planUID,omitempty"`
+	AnalysisHash string                   `json:"analysisHash,omitempty"`
+	ValidUntil   time.Time                `json:"validUntil,omitzero"`
+	Nodes        []string                 `json:"nodes"`
+	Before       string                   `json:"beforeHash"`
+	After        string                   `json:"afterHash"`
+	PolicyHash   string                   `json:"policyHash"`
+	Rejoined     bool                     `json:"rejoined"`
+	Reasons      []string                 `json:"reasons,omitempty"`
+	Checks       []model.FeasibilityCheck `json:"checks"`
 }
 
 func Verify(ctx context.Context, before, after *graph.Graph, in model.SimulationInput, hash string, nodes []string, now time.Time) (Verification, error) {
@@ -64,6 +68,7 @@ func Verify(ctx context.Context, before, after *graph.Graph, in model.Simulation
 	if err != nil {
 		return report, err
 	}
+	report.ValidUntil = planner.ValidUntil(b, in.Policy)
 	report.Checks = assessment.Checks
 	report.Rejoined = len(report.Reasons) == 0 && assessment.FeasibleByModel
 	return report, nil

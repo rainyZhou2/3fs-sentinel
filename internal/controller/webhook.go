@@ -95,6 +95,9 @@ func validReferences(s v1alpha1.MaintenancePlanSpec) bool {
 	if err != nil || version != s.Snapshot.ConfigVersion || s.Snapshot.ObservedAt.IsZero() || len(validation.IsDNS1123Subdomain(s.ClusterRef)) != 0 || len(validation.IsDNS1123Subdomain(s.PolicyRef)) != 0 {
 		return false
 	}
+	if s.Action.Type == string(model.EvaluateMaintenanceBatch) {
+		return s.Approval.Required && s.Action.ActionConfigMapRef == nil
+	}
 	return s.Action.ActionConfigMapRef == nil || len(validation.IsDNS1123Subdomain(s.Action.ActionConfigMapRef.Name)) == 0
 }
 

@@ -103,6 +103,9 @@ func (r *MaintenancePlanReconciler) resolve(ctx context.Context, p *v1alpha1.Sto
 		return inputs, err
 	}
 	status := cluster.Status
+	if action.Type == model.EvaluateMaintenanceBatch && cluster.Spec.Observation.PolicyRef == "" {
+		return inputs, fmt.Errorf("%w: a batch requires a pinned observation policy", errPlanInputs)
+	}
 	if ref := cluster.Spec.Observation.PolicyRef; ref != "" && (s.PolicyRef != ref || status.ObservationPolicyHash != binding.PolicyHash) {
 		return inputs, fmt.Errorf("%w: does not match observed policy", errPlanInputs)
 	}

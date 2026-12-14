@@ -35,7 +35,7 @@ func (s *Server) registerConsole(mux *http.ServeMux) {
 	}
 	for route, filters := range map[string][]string{
 		"overview": nil, "nodes": nil, "targets": {"state", "node", "id"}, "chains": {"target", "table", "id"}, "tables": nil,
-		"risks": {"severity", "chain", "reason"}, "recoveries": nil, "simulate": {"action", "id"},
+		"risks": {"severity", "chain", "reason"}, "recoveries": nil, "simulate": {"action", "id", "secondary"},
 	} {
 		mux.Handle("GET /api/v1/"+route, s.authenticated(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			s.query(w, r, route, filters)
@@ -96,6 +96,12 @@ func parseSelection(raw, route string, filters []string) (selection, bool) {
 		return q, false
 	}
 	if route == "simulate" {
+		if q.Get("action") == string(model.EvaluateMaintenanceBatch) {
+			return q, q.action().Validate() == nil
+		}
+		if q.Has("secondary") {
+			return q, false
+		}
 		switch model.ActionType(q.Get("action")) {
 		case model.FailNode, model.FailRack, model.FailSSD, model.FailNetworkDomain, model.EvaluateMaintenance:
 			return q, q.Has("id")
@@ -104,6 +110,16 @@ func parseSelection(raw, route string, filters []string) (selection, bool) {
 		}
 	}
 	return q, true
+}
+
+func (q selection) action() model.Action {
+	kind := model.ActionType(q.Get("action"))
+	if kind == model.EvaluateMaintenanceBatch {
+		ids := strings.Split(q.Get("id"), ",")
+		slices.Sort(ids)
+		return model.Action{Type: kind, NodeIDs: ids, SecondaryNodeID: q.Get("secondary")}
+	}
+	return model.Action{Type: kind, ResourceID: q.Get("id")}
 }
 
 type view struct {

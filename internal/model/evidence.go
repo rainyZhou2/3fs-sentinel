@@ -5,6 +5,8 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	strict "sigs.k8s.io/json"
 )
@@ -46,7 +48,26 @@ func (m TargetMetrics) UsableAt(at time.Time, p Policy) bool {
 
 func (a Action) Validate() error {
 	resource, target, recovery, candidate := a.ResourceID != "", a.TargetID != "" || a.State != "", len(a.RecoveryTasks) > 0, len(a.CandidateChains)+len(a.CandidateTables) > 0
+	if a.Type != EvaluateMaintenanceBatch && (a.NodeIDs != nil || a.SecondaryNodeID != "") {
+		return fmt.Errorf("batch fields require EvaluateMaintenanceBatch")
+	}
 	switch a.Type {
+	case EvaluateMaintenanceBatch:
+		if resource || target || candidate || recovery || len(a.NodeIDs) < 1 || len(a.NodeIDs) > 64 {
+			break
+		}
+		validID := func(id string) bool {
+			return len(id) > 0 && len(id) <= 128 && utf8.ValidString(id) && strings.TrimSpace(id) == id && strings.IndexFunc(id, unicode.IsControl) < 0
+		}
+		if a.SecondaryNodeID != "" && !validID(a.SecondaryNodeID) {
+			return fmt.Errorf("invalid secondary node")
+		}
+		for i, id := range a.NodeIDs {
+			if !validID(id) || i > 0 && id <= a.NodeIDs[i-1] || id == a.SecondaryNodeID {
+				return fmt.Errorf("batch nodes must be distinct, sorted and separate from the secondary node")
+			}
+		}
+		return nil
 	case FailNode, FailRack, FailSSD, FailNetworkDomain, EvaluateMaintenance:
 		if strings.TrimSpace(a.ResourceID) != "" && !target && !recovery && !candidate {
 			return nil

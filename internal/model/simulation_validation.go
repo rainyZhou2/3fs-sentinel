@@ -20,6 +20,9 @@ func (input SimulationInput) Validate() error {
 	}
 	placement := false
 	for _, action := range input.Actions {
+		if action.Type == EvaluateMaintenanceBatch && len(input.Actions) != 1 {
+			return fmt.Errorf("a reviewed batch must be the only action")
+		}
 		if action.Type == EvaluateChainCandidate {
 			if placement {
 				return fmt.Errorf("combine candidate chains in one placement action")

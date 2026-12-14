@@ -70,6 +70,24 @@ func TestCRDs(t *testing.T) {
 		t.Fatalf("accepted invalid observation hash: %v", err)
 	}
 	plan := &v1.StorageMaintenancePlan{ObjectMeta: metav1.ObjectMeta{Name: "plan", Namespace: "default"}, Spec: v1.MaintenancePlanSpec{ClusterRef: "cluster", PolicyRef: "policy", Action: v1.PlanAction{Type: "FailNode", NodeID: "1"}, Snapshot: v1.SnapshotReference{Hash: "sha256:" + strings.Repeat("a", 64), ConfigVersion: "1", ObservedAt: metav1.Now()}, Approval: v1.ApprovalSpec{Required: true}}}
+	batch := plan.DeepCopy()
+	batch.Name = "batch"
+	batch.Spec.Action = v1.PlanAction{Type: "EvaluateMaintenanceBatch", NodeIDs: []string{"1", "2"}, SecondaryNodeID: "3"}
+	if err := c.Create(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(batch), batch); err != nil || len(batch.Spec.Action.NodeIDs) != 2 || batch.Spec.Action.SecondaryNodeID != "3" {
+		t.Fatalf("batch identity lost: %v", err)
+	}
+	batch.Spec.Action.NodeIDs[1] = "4"
+	if err := c.Update(ctx, batch); !apierrors.IsInvalid(err) {
+		t.Fatalf("batch changed: %v", err)
+	}
+	batch.Spec.Action.NodeIDs[1] = "2"
+	batch.Spec.Action.SecondaryNodeID = "5"
+	if err := c.Update(ctx, batch); !apierrors.IsInvalid(err) {
+		t.Fatalf("stress scenario changed: %v", err)
+	}
 	if err := c.Create(ctx, plan); err != nil {
 		t.Fatal(err)
 	}
