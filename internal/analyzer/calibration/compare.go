@@ -41,6 +41,16 @@ func Compare(ctx context.Context, base, post *graph.Graph, p model.Policy, kind,
 
 // CompareProjection scores the saved forecast without fitting it to the outcome.
 func CompareProjection(ctx context.Context, base, post *graph.Graph, p model.Policy, projection model.RedirectionResult, event time.Time) (Comparison, error) {
+	return compareProjection(ctx, base, post, p, projection, event, false)
+}
+
+// CompareLegacyProjection preserves v1 diagnostic replay of complete captures
+// that predate management provenance. A partial capture never gets this waiver.
+func CompareLegacyProjection(ctx context.Context, base, post *graph.Graph, p model.Policy, projection model.RedirectionResult, event time.Time) (Comparison, error) {
+	return compareProjection(ctx, base, post, p, projection, event, true)
+}
+
+func compareProjection(ctx context.Context, base, post *graph.Graph, p model.Policy, projection model.RedirectionResult, event time.Time, legacy bool) (Comparison, error) {
 	var r Comparison
 	a, b := base.Snapshot(), post.Snapshot()
 	if a.ClusterID != b.ClusterID || !event.After(a.CreatedAt) || !event.Before(b.ObservedAt) {
@@ -48,6 +58,22 @@ func CompareProjection(ctx context.Context, base, post *graph.Graph, p model.Pol
 	}
 	if !event.Before(planner.ValidUntil(a, p)) {
 		r.Limitations = append(r.Limitations, "baseline expired before or at event")
+	}
+	partial := !b.Quality.Complete || len(b.MissingData) > 0
+	requireAuthority := !legacy || partial
+	if requireAuthority {
+		for _, stage := range []struct {
+			capture *graph.Graph
+			after   time.Time
+			name    string
+		}{{base, time.Time{}, "baseline"}, {post, event, "post-event"}} {
+			if err := faultAuthority(ctx, stage.capture, p, stage.after); err != nil {
+				if ctx.Err() != nil {
+					return r, ctx.Err()
+				}
+				r.Limitations = append(r.Limitations, stage.name+": "+err.Error())
+			}
+		}
 	}
 	blast := projection.Blast
 	r.PredictedTargets = len(blast.FailedTargetIDs)
@@ -89,9 +115,9 @@ func CompareProjection(ctx context.Context, base, post *graph.Graph, p model.Pol
 	r.ObservedChains = len(observedChains)
 	r.MatchedChains = matches(blast.AffectedChainIDs, observedChains)
 	var stopped map[string]bool
-	if !b.Quality.Complete || len(b.MissingData) > 0 {
+	if partial && !changed && len(r.Limitations) == 0 {
 		var reason string
-		stopped, reason = faultGaps(base, post, p, event, lost)
+		stopped, reason = faultGaps(post, p, event, lost)
 		if reason != "" {
 			r.Limitations = append(r.Limitations, "incomplete post-event evidence: "+reason)
 		}
@@ -115,7 +141,7 @@ func CompareProjection(ctx context.Context, base, post *graph.Graph, p model.Pol
 		if g == post {
 			since = event
 		}
-		if err := checkCoverage(ctx, g, p, since, len(b.MissingData) > 0); err != nil {
+		if err := checkCoverage(ctx, g, p, since, requireAuthority); err != nil {
 			if ctx.Err() != nil {
 				return r, ctx.Err()
 			}

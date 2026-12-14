@@ -23,6 +23,7 @@ func fieldSnapshot(t *testing.T, at time.Time) *model.ClusterSnapshot {
 	for i := range s.Nodes {
 		id := s.Nodes[i].ID
 		s.Nodes[i].Role = "STORAGE"
+		s.Nodes[i].Quality.Source = "admin_cli/list-nodes"
 		s.Targets[i].DiskIndex = new(int64)
 		s.Targets[i].Quality.Source = "admin_cli/list-targets"
 		tel.Nodes = append(tel.Nodes, telemetry.NodeMapping{ID: id, Rack: id})
@@ -39,6 +40,8 @@ func fieldSnapshot(t *testing.T, at time.Time) *model.ClusterSnapshot {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.Chains[0].Quality.Source = "admin_cli/list-chains"
+	s.ChainTables[0].Quality.Source = "admin_cli/list-chain-tables"
 	s.Paths[0].Quality.Source = "admin"
 	s.Paths[1].Quality.Source = "foundationdb/status-json"
 	s.Paths[2] = f.Paths[0]

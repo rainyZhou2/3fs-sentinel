@@ -11,33 +11,65 @@ import (
 	"github.com/3fsrf/3fs-reliability-fabric/internal/model"
 )
 
-// Only the admin captures establish which targets went offline. A telemetry
-// timeout or an empty counter series on its own cannot establish a failure.
-func faultGaps(base, post *graph.Graph, p model.Policy, event time.Time, lost map[string]bool) (map[string]bool, string) {
+// Admin fingerprints include state and may change when a target goes offline.
+// Check the provenance of each capture independently before relaxing placement.
+func faultAuthority(ctx context.Context, g *graph.Graph, p model.Policy, after time.Time) error {
+	s := g.Snapshot()
+	caps := s.Capabilities
+	if _, err := model.CanonicalVersion(s.ConfigVersion); err != nil || caps.ConfigVersion != s.ConfigVersion || s.ConfigChangedDuringCapture || !caps.ChainVersionCapture || len(s.ChainTables) == 0 || len(s.Chains) == 0 {
+		return errors.New("unconfirmed configuration or chain inventory")
+	}
+	if !model.ValidTopologyFingerprint(caps.TopologyFingerprint) || !caps.HasTopologyRPCs() {
+		return errors.New("unconfirmed management fingerprint or RPC coverage")
+	}
+	valid := func(q model.DataQuality, source string) bool {
+		return q.Source == source && q.ObservedAt.After(after) && q.UsableAt(s.CreatedAt, p.Guardrails.SnapshotMaxAge)
+	}
+	management := false
+	for _, path := range s.Paths {
+		if path.Path == "ManagementPath" {
+			management = path.State == "Healthy" && path.ObservedAt.Equal(path.Quality.ObservedAt) && valid(path.Quality, "admin")
+		}
+		if path.Quality.Source == "telemetry" && path.Quality.RawReference != "" && path.Quality.RawReference != caps.TopologyFingerprint {
+			return errors.New("telemetry bound to another topology")
+		}
+	}
+	if !management {
+		return errors.New("unconfirmed management path")
+	}
+	for _, t := range s.Targets {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n, ok := g.Node(t.NodeID)
+		if !ok || !strings.EqualFold(n.Role, "storage") || n.ConfigVersion != s.ConfigVersion || !valid(n.Quality, "admin_cli/list-nodes") {
+			return errors.New("unconfirmed storage node")
+		}
+		if !valid(t.Quality, "admin_cli/list-targets") || t.DiskIndex == nil || *t.DiskIndex < 0 || after.IsZero() && t.PhysicalDevice == "" {
+			return errors.New("unconfirmed target state or disk slot")
+		}
+	}
+	for _, c := range s.Chains {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !valid(c.Quality, "admin_cli/list-chains") {
+			return errors.New("unconfirmed chain version")
+		}
+	}
+	for _, table := range s.ChainTables {
+		if !valid(table.Quality, "admin_cli/list-chain-tables") {
+			return errors.New("unconfirmed chain table version")
+		}
+	}
+	return nil
+}
+
+func faultGaps(post *graph.Graph, p model.Policy, event time.Time, lost map[string]bool) (map[string]bool, string) {
 	s := post.Snapshot()
 	if s.Quality.Complete || len(s.MissingData) == 0 {
 		return nil, "unexplained snapshot quality"
 	}
-	for _, g := range []*graph.Graph{base, post} {
-		capture := g.Snapshot()
-		management := false
-		for _, path := range capture.Paths {
-			if path.Path == "ManagementPath" && path.State == "Healthy" && path.Quality.Source == "admin" &&
-				path.ObservedAt.Equal(path.Quality.ObservedAt) && path.Quality.UsableAt(capture.CreatedAt, p.Guardrails.SnapshotMaxAge) &&
-				(g == base || path.ObservedAt.After(event)) {
-				management = true
-			}
-		}
-		if !management || !model.ValidTopologyFingerprint(capture.Capabilities.TopologyFingerprint) || len(capture.ChainTables) == 0 {
-			return nil, "unconfirmed management evidence"
-		}
-		for _, t := range capture.Targets {
-			if t.Quality.Source != "admin_cli/list-targets" || t.DiskIndex == nil || *t.DiskIndex < 0 || g == post && !t.Quality.ObservedAt.After(event) {
-				return nil, "unconfirmed target state or disk slot"
-			}
-		}
-	}
-
 	stopped := map[string]bool{}
 	noCounters := map[string]bool{}
 	var reference model.TargetMetrics

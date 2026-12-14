@@ -68,10 +68,8 @@ func Inspect(ctx context.Context, g *graph.Graph, p model.Policy, hash string, r
 	if s.CreatedAt.After(at) || !at.Before(e.ValidUntil) || !s.Quality.UsableAt(at, p.Guardrails.SnapshotMaxAge) {
 		e.Block("StaleObservation")
 	}
-	for _, rpc := range []string{"Capabilities", "ListNodes", "ListTargets", "ListChains", "ListChainTables"} {
-		if !slices.Contains(s.Capabilities.SupportedRPCs, rpc) {
-			e.Block("MissingGatewayRPC")
-		}
+	if !s.Capabilities.HasTopologyRPCs() {
+		e.Block("MissingGatewayRPC")
 	}
 	if err := e.devices(ctx, s, p, req); err != nil {
 		return e, err

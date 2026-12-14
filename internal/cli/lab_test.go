@@ -12,9 +12,9 @@ import (
 
 func TestLabCompare(t *testing.T) {
 	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
-	base := healthySnapshot(t, at)
+	base := fieldSnapshot(t, at)
 	event := at.Add(30 * time.Second).Format(time.RFC3339)
-	after := healthySnapshot(t, at.Add(32*time.Minute))
+	after := fieldSnapshot(t, at.Add(32*time.Minute))
 	after.Targets[1].State = model.Offline
 	after.Targets[1].RawPublicState = "OFFLINE"
 	for i := range after.Metrics {
@@ -101,8 +101,8 @@ func TestPriorModelsCannotAuthorizeRevisedModel(t *testing.T) {
 
 func TestLabRefusesExpiredAndConfoundedBaselines(t *testing.T) {
 	at := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
-	base := healthySnapshot(t, at)
-	post := healthySnapshot(t, at.Add(32*time.Minute))
+	base := fieldSnapshot(t, at)
+	post := fieldSnapshot(t, at.Add(32*time.Minute))
 	post.Targets[1].State, post.Targets[1].RawPublicState = model.Offline, "OFFLINE"
 	dir := writeLabSnapshot(t, base)
 	for _, tc := range []struct {

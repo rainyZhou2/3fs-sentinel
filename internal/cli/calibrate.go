@@ -249,7 +249,11 @@ func (run drillScoring) scoreDrill(ctx context.Context, d drillCase, policy stri
 		return t, "", "", exit(4, fmt.Errorf("future drill observation"))
 	}
 	prediction := analysis.Candidate.Redirection
-	t.Comparison, err = calibration.CompareProjection(ctx, g, observed, p, *prediction, d.Event)
+	compare := calibration.CompareProjection
+	if criteria == nil {
+		compare = calibration.CompareLegacyProjection
+	}
+	t.Comparison, err = compare(ctx, g, observed, p, *prediction, d.Event)
 	if err != nil {
 		return t, "", "", exit(4, err)
 	}
