@@ -76,6 +76,11 @@ func inventory(t *testing.T, sharded bool, tagCount int) ch.Config {
 	} else {
 		value.MaxRows = 1_000_000
 	}
+	if sharded && os.Getenv("RF_COUNTERS_LAYOUT") == ch.QueryUpstream {
+		value.QueryMode = ch.QueryUpstream
+		value.MaxReadRows = value.MaxTotalRows
+		value.MaxTotalRows = uint64(tagCount) * uint64(value.Window/value.MaxGap) * 2
+	}
 	raw, err := json.Marshal(value)
 	if err != nil {
 		t.Fatal(err)
@@ -152,26 +157,30 @@ func TestLiveGaps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.TargetAliases["lost-instance-write"] = "lost-instance-write"
+	if os.Getenv("RF_COUNTERS_LAYOUT") == ch.QueryUpstream {
+		cfg.QueryMode, cfg.MaxRows, cfg.MaxTotalRows = ch.QueryUpstream, 0, 1_000_000
+	}
 	got, err := collect(t, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Complete || len(got.Metrics) != 8 || len(got.Missing) != 9 || len(got.Paths) != 1 || got.Paths[0].State != "Degraded" {
+	if got.Complete || len(got.Metrics) != 9 || len(got.Missing) != 10 || len(got.Paths) != 1 || got.Paths[0].State != "Degraded" {
 		t.Fatalf("unexpected partial result: metrics=%d missing=%d", len(got.Metrics), len(got.Missing))
 	}
 	expected := map[string]bool{
-		"gap": true, "duplicate": true, "reset": true, "absent": true, "missing-write": true,
+		"gap": true, "duplicate": true, "reset": true, "absent": true, "missing-write": true, "lost-instance-write": true,
 	}
-	gaps := make(map[[2]string]bool, 9)
+	gaps := make(map[[2]string]bool, 10)
 	for target := range expected {
 		gaps[[2]string{target, "writes"}] = true
-		if target != "missing-write" {
+		if target != "missing-write" && target != "lost-instance-write" {
 			gaps[[2]string{target, "reads"}] = true
 		}
 	}
 	for _, m := range got.Missing {
 		key := [2]string{m.Resource, m.Field}
-		if !gaps[key] || m.Source != "clickhouse" {
+		if !gaps[key] || m.Source != "clickhouse" || !m.ObservedAt.Equal(end()) || (m.Resource == "absent") != (m.Reason == model.MissingTagReason) {
 			t.Fatalf("unexpected missing evidence %v", m)
 		}
 		delete(gaps, key)
@@ -199,11 +208,14 @@ func TestLiveGaps(t *testing.T) {
 
 func TestLiveRefusal(t *testing.T) {
 	base := inventory(t, true, samplePositions)
-	for _, mode := range []string{"budget", "forbidden", "authentication"} {
+	for _, mode := range []string{"read-budget", "result-budget", "forbidden", "authentication"} {
 		t.Run(mode, func(t *testing.T) {
 			cfg := base
 			switch mode {
-			case "budget":
+			case "read-budget":
+				cfg.MaxReadRows = 11
+			case "result-budget":
+				cfg.MaxReadRows = 5_500_000
 				cfg.MaxTotalRows = 11
 			case "forbidden":
 				cfg.DSN = dsn(t, "rfdenied")
@@ -215,7 +227,7 @@ func TestLiveRefusal(t *testing.T) {
 			if !errors.As(err, &exc) || got.Complete || len(got.Metrics) > 0 {
 				t.Fatalf("expected server exception and no partial publication, error %v", err)
 			}
-			if mode == "budget" && exc.Code != 158 && exc.Code != 396 || mode == "forbidden" && exc.Code != 497 || mode == "authentication" && exc.Code != 516 {
+			if mode == "read-budget" && exc.Code != 158 || mode == "result-budget" && exc.Code != 396 || mode == "forbidden" && exc.Code != 497 || mode == "authentication" && exc.Code != 516 {
 				t.Fatalf("unexpected ClickHouse code %d", exc.Code)
 			}
 			t.Logf("ClickHouse code %d, no metrics published", exc.Code)

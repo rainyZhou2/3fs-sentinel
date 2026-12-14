@@ -13,7 +13,7 @@ SELECT toDateTime64('2026-01-01 00:00:00',3,'UTC') + toIntervalSecond(10*sample)
        if(direction=0,'reads','writes'), name, 'one',
        multiIf(name='zero', 5, name='reset' AND sample=3, 0, 10*sample*(1+direction))
 FROM numbers(12) AS ticks
-CROSS JOIN (SELECT arrayJoin(['gap','duplicate','reset','missing-write','zero','quote\'tag','instance-a','instance-b']) AS name) AS cases
+CROSS JOIN (SELECT arrayJoin(['gap','duplicate','reset','missing-write','lost-instance-write','zero','quote\'tag','instance-a','instance-b']) AS name) AS cases
 WHERE NOT(name='gap' AND sample=3) AND NOT(name='missing-write' AND direction=1);
 
 INSERT INTO `3fs`.counters (TIMESTAMP,metricName,tag,instance,val) VALUES
@@ -25,4 +25,4 @@ INSERT INTO `3fs`.counters (TIMESTAMP,metricName,tag,instance,val) VALUES
 INSERT INTO `3fs`.counters (TIMESTAMP,metricName,tag,instance,val)
 SELECT TIMESTAMP, metricName, tag, 'two', val + 500
 FROM `3fs`.counters
-WHERE tag='instance-a';
+WHERE tag='instance-a' OR (tag='lost-instance-write' AND metricName='reads');

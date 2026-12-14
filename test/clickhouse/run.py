@@ -28,7 +28,7 @@ def local_docker():
     return ("docker", "--host", endpoint)
 
 
-def exercise(docker, cid, binary, full):
+def exercise(docker, cid, binary, full, layout):
     execute = (*docker, "exec", "-i", cid)
     client = (*execute, "clickhouse-client", "--host", "127.0.0.1", "--multiquery")
     deadline = time.monotonic() + 40
@@ -46,15 +46,29 @@ def exercise(docker, cid, binary, full):
     token = secrets.token_hex(32)
     password_hash = hashlib.sha256(token.encode()).hexdigest()
     fixture = "scale.sql" if full else "fixture.sql"
-    run(*client, timeout=90, data=(HERE/"schema.sql").read_text() + (HERE/fixture).read_text() + f"""
+    schema = "upstream.sql" if layout == "upstream" else "schema.sql"
+    run(*client, timeout=90, data=(HERE/schema).read_text() + (HERE/fixture).read_text() + f"""
         CREATE USER rfreader IDENTIFIED WITH sha256_hash BY '{password_hash}' HOST LOCAL;
         CREATE USER rfdenied IDENTIFIED WITH sha256_hash BY '{password_hash}' HOST LOCAL;
         GRANT SELECT ON `3fs`.counters TO rfreader;
         """)
     run(*docker, "cp", str(binary), cid + ":/tmp/provider.test")
-    test = (*docker, "exec", "--env", "RF_COUNTERS_TEST_TOKEN", cid, "/tmp/provider.test",
+    test = (*docker, "exec", "--env", "RF_COUNTERS_TEST_TOKEN", "--env", "RF_COUNTERS_LAYOUT", cid, "/tmp/provider.test",
             "-test.v", "-test.timeout=120s")
-    env = dict(os.environ, RF_COUNTERS_TEST_TOKEN=token)
+    env = dict(os.environ, RF_COUNTERS_TEST_TOKEN=token, RF_COUNTERS_LAYOUT=layout)
+    row_budget = 24_000_000 if full else 5_500_000
+    if layout == "upstream":
+        estimate = run(*docker, "exec", "-i", "--env", "CLICKHOUSE_PASSWORD", cid,
+                       "clickhouse-client", "--host", "127.0.0.1", "--user", "rfreader",
+                       "--param_read_metric=reads", "--param_write_metric=writes",
+                       "--param_start=1767223860" if full else "--param_start=1767225600",
+                       "--param_end=1767225660", data=(HERE.parent/"evidence"/"preflight.sql").read_text(),
+                       env=dict(os.environ, CLICKHOUSE_PASSWORD=token))
+        database, table, parts, estimated, marks = estimate.split("\t")
+        tags = 300_000 if full else 20_481
+        if (database, table) != ("3fs", "counters") or not 0 < int(estimated) <= row_budget - tags or min(int(parts), int(marks)) < 1:
+            raise RuntimeError("unexpected native preflight: " + estimate)
+        print("Upstream preflight (database, table, parts, rows, marks):", estimate, flush=True)
     case = "TestLiveFullScale" if full else "TestLiveShards"
     subprocess.run([*test, f"-test.run=^{case}$"], check=True, timeout=130, env=env)
     counts = run(*client, data="""
@@ -65,16 +79,16 @@ def exercise(docker, cid, binary, full):
           AND position(query,'FROM 3fs.counters') > 0;
         """)
     queries, rows, scanned, peak, size = map(int, counts.split("\t"))
-    expected = (147, 18_000_000) if full else (11, 245_772)
+    expected = (1 if layout == "upstream" else (147 if full else 11), 18_000_000 if full else 245_772)
     if (queries, rows) != expected:
         raise RuntimeError("unexpected server query and row counts: " + counts)
-    row_budget = 24_000_000 if full else 5_500_000
     if not rows <= scanned <= row_budget or peak > row_budget // queries or not 0 < size <= 16 << 30:
         raise RuntimeError("unexpected server read volume: " + counts)
-    print("ClickHouse", VERSION, "queries, result rows, read rows, max read rows, read bytes:", counts, flush=True)
+    print("ClickHouse", VERSION, layout, "queries, result rows, read rows, max read rows, read bytes:", counts, flush=True)
     if full:
         return
-    subprocess.run([*test, "-test.run=^TestLive(Legacy|Gaps|Refusal)$"], check=True, timeout=100, env=env)
+    cases = "Gaps|Refusal" if layout == "upstream" else "Legacy|Gaps|Refusal"
+    subprocess.run([*test, f"-test.run=^TestLive({cases})$"], check=True, timeout=100, env=env)
 
 
 def terminate(_sig, _frame):
@@ -94,30 +108,35 @@ def main():
         binary = Path(scratch)/"provider.test"
         run("go", "test", "-mod=readonly", "-c", "-tags=clickhouseintegration", "-o", str(binary), "./test/clickhouse",
             timeout=180, env=dict(os.environ, GOOS="linux", GOARCH=arch, CGO_ENABLED="0"))
-        cidfile = Path(scratch)/"cid"
-        try:
-            run(*docker, "create", "--pull=never", "--cidfile", str(cidfile),
-                "--network=none", "--user=101:101", "--cap-drop=ALL",
-                "--security-opt=no-new-privileges", "--cpus=2", "--memory=2g",
-                "--pids-limit=1024", "--tmpfs", "/var/lib/clickhouse:uid=101,gid=101,size=512m",
-                "--tmpfs", "/var/log/clickhouse-server:uid=101,gid=101,size=64m",
-                "--entrypoint=/usr/bin/clickhouse", IMAGE, "server",
-                "--config-file=/etc/clickhouse-server/config.xml",
-                "--", "--background_schedule_pool_size=16")
+        for layout in ("batched", "upstream"):
+            isolated(docker, binary, args.full, layout)
+
+
+def isolated(docker, binary, full, layout):
+    cidfile = binary.parent / layout
+    try:
+        run(*docker, "create", "--pull=never", "--cidfile", str(cidfile),
+            "--network=none", "--user=101:101", "--cap-drop=ALL",
+            "--security-opt=no-new-privileges", "--cpus=2", "--memory=2g",
+            "--pids-limit=1024", "--tmpfs", "/var/lib/clickhouse:uid=101,gid=101,size=512m",
+            "--tmpfs", "/var/log/clickhouse-server:uid=101,gid=101,size=64m",
+            "--entrypoint=/usr/bin/clickhouse", IMAGE, "server",
+            "--config-file=/etc/clickhouse-server/config.xml",
+            "--", "--background_schedule_pool_size=16")
+        cid = cidfile.read_text().strip()
+        if not re.fullmatch("[0-9a-f]{64}", cid):
+            raise RuntimeError("invalid disposable container ID")
+        if run(*docker, "inspect", "-f", "{{.HostConfig.NetworkMode}}", cid) != "none":
+            raise RuntimeError("container must be network isolated")
+        run(*docker, "start", cid)
+        exercise(docker, cid, binary, full, layout)
+    finally:
+        if cidfile.is_file():
             cid = cidfile.read_text().strip()
-            if not re.fullmatch("[0-9a-f]{64}", cid):
-                raise RuntimeError("invalid disposable container ID")
-            if run(*docker, "inspect", "-f", "{{.HostConfig.NetworkMode}}", cid) != "none":
-                raise RuntimeError("container must be network isolated")
-            run(*docker, "start", cid)
-            exercise(docker, cid, binary, args.full)
-        finally:
-            if cidfile.is_file():
-                cid = cidfile.read_text().strip()
-                if re.fullmatch("[0-9a-f]{64}", cid):
-                    if run(*docker, "rm", "--force", "--volumes", cid) != cid:
-                        raise RuntimeError("could not confirm disposable container removal")
-                    print("Removed disposable ClickHouse container and its volumes")
+            if re.fullmatch("[0-9a-f]{64}", cid):
+                if run(*docker, "rm", "--force", "--volumes", cid) != cid:
+                    raise RuntimeError("could not confirm disposable container removal")
+                print("Removed disposable ClickHouse container and its volumes")
 
 
 if __name__ == "__main__":

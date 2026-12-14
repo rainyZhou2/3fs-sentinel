@@ -13,6 +13,9 @@ import (
 )
 
 const (
+	QueryUpstream = "upstream"
+	QueryBatched  = "batched"
+
 	maxShards      = 128
 	maxShardBytes  = 64 << 20
 	maxShardTags   = 500_000
@@ -31,6 +34,8 @@ type tagBinding struct {
 }
 
 type FileConfig struct {
+	QueryMode     string            `json:"queryMode,omitempty"`
+	MaxReadRows   uint64            `json:"maxReadRows,omitempty"`
 	TagShards     []shardRef        `json:"tagShards,omitempty"`
 	MaxTotalRows  uint64            `json:"maxTotalRows,omitempty"`
 	MaxGap        time.Duration     `json:"maxGap"`
@@ -85,6 +90,7 @@ func parseConfig(data []byte) (FileConfig, error) {
 
 func (value FileConfig) config(dsn string) Config {
 	return Config{
+		QueryMode: value.QueryMode, MaxReadRows: value.MaxReadRows,
 		MaxGap: value.MaxGap, DSN: dsn, ReadMetric: value.ReadMetric, WriteMetric: value.WriteMetric,
 		TargetAliases: value.TargetAliases, TargetChains: value.TargetChains, TagChains: value.TagChains,
 		Window: value.Window, MaxRows: value.MaxRows, MaxTotalRows: value.MaxTotalRows,
@@ -143,11 +149,16 @@ func (c *Config) validate() error {
 
 func (c *Config) validateMapping() error {
 	limit := 100_000
+	if c.QueryMode != "" && c.QueryMode != QueryBatched && c.QueryMode != QueryUpstream {
+		return fmt.Errorf("invalid ClickHouse query mode")
+	}
 	if c.MaxTotalRows > 0 {
-		if c.MaxRows != 0 || c.MaxTotalRows > maxCaptureRows {
+		if c.MaxRows != 0 || c.MaxTotalRows > maxCaptureRows || c.MaxReadRows > maxCaptureRows {
 			return fmt.Errorf("invalid ClickHouse total row budget")
 		}
 		limit = maxShardTags
+	} else if c.QueryMode == QueryUpstream || c.MaxReadRows > maxBatchRows {
+		return fmt.Errorf("upstream mode or read budget above 1000000 requires sharded configuration")
 	}
 	if c.ReadMetric == "" || c.WriteMetric == "" || c.ReadMetric == c.WriteMetric || len(c.TargetAliases) == 0 || len(c.TargetAliases) > limit {
 		return fmt.Errorf("distinct metric names and target aliases required")
@@ -201,4 +212,14 @@ func (c Config) scope(tag string) (target, chain string) {
 		chain = c.TargetChains[target]
 	}
 	return target, chain
+}
+
+func (c Config) ReadRowBudget() uint64 {
+	if c.MaxReadRows != 0 {
+		return c.MaxReadRows
+	}
+	if c.MaxTotalRows != 0 {
+		return c.MaxTotalRows
+	}
+	return c.MaxRows
 }

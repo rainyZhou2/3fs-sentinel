@@ -13,7 +13,8 @@ import (
 	"time"
 
 	"github.com/3fsrf/3fs-reliability-fabric/internal/model"
-	_ "github.com/ClickHouse/clickhouse-go/v2"
+	driver "github.com/ClickHouse/clickhouse-go/v2"
+	"github.com/ClickHouse/clickhouse-go/v2/ext"
 )
 
 type Config struct {
@@ -24,6 +25,8 @@ type Config struct {
 	Window                  time.Duration
 	MaxRows                 uint64
 	MaxTotalRows            uint64
+	MaxReadRows             uint64
+	QueryMode               string
 	Timeout                 time.Duration
 	MaxConcurrent           int
 	MaxGap                  time.Duration
@@ -71,7 +74,9 @@ func (p Provider) Collect(ctx context.Context, input model.CollectInput) (fragme
 	if now == nil {
 		now = time.Now
 	}
-	end := now().UTC().Truncate(min(time.Minute, p.Config.MaxGap))
+	alignment := int64(min(time.Minute, p.Config.MaxGap) / time.Second)
+	unix := now().Unix()
+	end := time.Unix(unix-unix%alignment, 0).UTC()
 	start := end.Add(-p.Config.Window)
 	queries, err := p.Config.queries(start, end)
 	if err != nil {
@@ -106,20 +111,29 @@ func (p Provider) Collect(ctx context.Context, input model.CollectInput) (fragme
 }
 
 type counterBatch struct {
-	rates                        []tagRate
-	sql                          string
-	args                         []any
-	rows, readBytes, resultBytes uint64
-	tags                         []string
+	rates                                  []tagRate
+	sql                                    string
+	args                                   []any
+	rows, readRows, readBytes, resultBytes uint64
+	tags                                   []string
 }
 
 func (a *counters) collectBatch(ctx context.Context, db *sql.DB, q counterBatch) (err error) {
+	upstream := a.cfg.QueryMode == QueryUpstream
+	seriesLimit := 65536
+	if upstream {
+		seriesLimit = 1 << 20
+		ctx, err = withTagSelection(ctx, q.tags)
+		if err != nil {
+			return err
+		}
+	}
 	rows, err := db.QueryContext(ctx, q.sql, q.args...)
 	if err != nil {
 		return fmt.Errorf("fixed ClickHouse query target-io-v1: %w", err)
 	}
 	defer func() { err = errors.Join(err, rows.Close()) }()
-	var count, decoded uint64
+	var count, decoded, keyBytes uint64
 	var at time.Time
 	var metric, tag, instance, lastTag string
 	var value int64
@@ -132,10 +146,14 @@ func (a *counters) collectBatch(ctx context.Context, db *sql.DB, q counterBatch)
 			return err
 		}
 		decoded += uint64(len(metric)+len(tag)+len(instance)) + 16
-		if a.cfg.MaxTotalRows > 0 && (decoded > q.resultBytes || len(instance) > 2048) {
+		if decoded > q.resultBytes || len(instance) > 2048 {
 			return fmt.Errorf("ClickHouse decoded result exceeds byte budget")
 		}
-		if tag != lastTag {
+		if upstream {
+			if _, ok := a.cfg.TargetAliases[tag]; !ok {
+				return fmt.Errorf("counter outside bound tag selection")
+			}
+		} else if tag != lastTag {
 			if _, ok := slices.BinarySearch(q.tags, tag); !ok {
 				return fmt.Errorf("counter outside bound tag selection")
 			}
@@ -144,12 +162,34 @@ func (a *counters) collectBatch(ctx context.Context, db *sql.DB, q counterBatch)
 		if tag == "" || metric != a.cfg.ReadMetric && metric != a.cfg.WriteMetric || at.Before(a.start) || !at.Before(a.end) {
 			return fmt.Errorf("counter outside bound selection")
 		}
+		before := len(a.series)
 		a.add(seriesKey{tag, instance, metric}, at, value)
-		if a.cfg.MaxTotalRows > 0 && len(a.series) > 65536 {
+		if len(a.series) > before {
+			keyBytes += uint64(len(tag) + len(instance) + len(metric))
+		}
+		if a.cfg.MaxTotalRows > 0 && (len(a.series) > seriesLimit || keyBytes > 128<<20) {
 			return fmt.Errorf("ClickHouse batch exceeds series budget")
 		}
 	}
 	return rows.Err()
+}
+
+// A query-scoped external table keeps the entire allow-list bound without
+// embedding large literals, creating a persistent table or issuing DDL.
+func withTagSelection(ctx context.Context, tags []string) (context.Context, error) {
+	table, err := ext.NewTable("rf_tags", ext.Column("selected_tag", "String"))
+	if err != nil {
+		return nil, err
+	}
+	for i, tag := range tags {
+		if i%2048 == 0 && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err := table.Append(tag); err != nil {
+			return nil, err
+		}
+	}
+	return driver.Context(ctx, driver.WithExternalTable(table)), nil
 }
 
 // Bound both expanded SQL and cumulative server-side work across all batches.
@@ -160,6 +200,10 @@ func (c Config) batches() ([]counterBatch, error) {
 	var readBytes, resultBytes uint64 = 512 << 20, 128 << 20
 	if c.MaxTotalRows > 0 {
 		maxBatches, rows, readBytes, resultBytes = 512, c.MaxTotalRows, 16<<30, 8<<30
+	}
+	readRows := c.ReadRowBudget()
+	if c.QueryMode == QueryUpstream {
+		return []counterBatch{{tags: tags, rows: rows, readRows: readRows, readBytes: readBytes, resultBytes: resultBytes}}, nil
 	}
 	var batches []counterBatch
 	for len(tags) > 0 {
@@ -175,12 +219,13 @@ func (c Config) batches() ([]counterBatch, error) {
 		tags = tags[n:]
 	}
 	count := uint64(len(batches))
-	if count == 0 || rows < count {
+	if count == 0 || rows < count || readRows < count {
 		return nil, fmt.Errorf("insufficient ClickHouse batch budget")
 	}
 	for i := range batches {
 		q := &batches[i]
 		q.rows = min(maxBatchRows, rows/count)
+		q.readRows = min(maxBatchRows, readRows/count)
 		q.readBytes = min(512<<20, readBytes/count)
 		q.resultBytes = min(128<<20, resultBytes/count)
 	}
@@ -194,18 +239,27 @@ func (c Config) queries(start, end time.Time) ([]counterBatch, error) {
 	}
 	for i := range batches {
 		q := &batches[i]
-		params := strings.Repeat("?,", len(q.tags)-1) + "?"
-		q.sql = fmt.Sprintf("SELECT TIMESTAMP, metricName, tag, toJSONString(tuple(host, instance, mount_name, io, uid, pod, thread, statusCode)), val FROM 3fs.counters WHERE metricName IN (?, ?) AND tag IN (%s) AND TIMESTAMP >= ? AND TIMESTAMP < ? ORDER BY tag, instance, metricName, TIMESTAMP LIMIT %d SETTINGS max_execution_time=%d, max_rows_to_read=%d, max_bytes_to_read=%d, max_result_bytes=%d", params, q.rows+1, int(c.Timeout.Seconds()), q.rows, q.readBytes, q.resultBytes)
-		if c.MaxTotalRows > 0 {
-			q.sql += ", read_overflow_mode='throw', result_overflow_mode='throw', sort_overflow_mode='throw', timeout_overflow_mode='throw'"
-		}
-		q.sql += ", readonly=1"
-		q.args = make([]any, 0, len(q.tags)+4)
-		q.args = append(q.args, c.ReadMetric, c.WriteMetric)
-		for _, tag := range q.tags {
-			q.args = append(q.args, tag)
+		order := "tag, instance, metricName, TIMESTAMP"
+		selection := "SELECT selected_tag FROM rf_tags"
+		q.args = []any{c.ReadMetric, c.WriteMetric}
+		if c.QueryMode == QueryUpstream {
+			// Each series is chronological in the native MergeTree order.
+			order = "metricName, host, pod, instance, TIMESTAMP"
+		} else {
+			selection = strings.Repeat("?,", len(q.tags)-1) + "?"
+			for _, tag := range q.tags {
+				q.args = append(q.args, tag)
+			}
 		}
 		q.args = append(q.args, start, end)
+		q.sql = fmt.Sprintf(`SELECT TIMESTAMP, metricName, tag, toJSONString(tuple(host, instance, mount_name, io, uid, pod, thread, statusCode)), val
+FROM 3fs.counters WHERE metricName IN (?, ?) AND tag IN (%s) AND TIMESTAMP >= ? AND TIMESTAMP < ?
+ORDER BY %s LIMIT %d SETTINGS max_execution_time=%d, max_rows_to_read=%d, max_result_rows=%d, max_bytes_to_read=%d, max_result_bytes=%d,
+read_overflow_mode='throw', result_overflow_mode='throw', sort_overflow_mode='throw', timeout_overflow_mode='throw', readonly=1`,
+			selection, order, q.rows+1, int(c.Timeout.Seconds()), q.readRows, q.rows, q.readBytes, q.resultBytes)
+		if c.QueryMode == QueryUpstream {
+			q.sql += ", optimize_read_in_order=1, max_threads=2, max_block_size=8192, max_memory_usage=536870912, max_rows_in_set=500000, max_bytes_in_set=134217728, set_overflow_mode='throw'"
+		}
 	}
 	return batches, nil
 }

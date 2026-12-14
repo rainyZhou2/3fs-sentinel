@@ -83,3 +83,54 @@ func TestRejectPartialQueries(t *testing.T) {
 		}
 	}
 }
+
+func TestUpstreamUsesOneBoundSelectionAndIndependentBudgets(t *testing.T) {
+	for _, mode := range []string{"upstream", "batched"} {
+		raw := fmt.Sprintf(`{"readMetric":"read_name","writeMetric":"write_name","maxTotalRows":24000000,"maxReadRows":32000000,"targetAliases":{"tag'0":"one","tag'1":"two"},"queryMode":"%s"}`, mode)
+		root, parts, err := SplitConfig(t.Context(), []byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfigWithShards(t.Context(), root, "test", func(_ context.Context, name string) ([]byte, error) { return parts[name], nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range 300000 {
+			cfg.TargetAliases[fmt.Sprintf("bound-%06d", i)] = "target"
+		}
+		qs, err := cfg.queries(time.Unix(0, 0), time.Unix(1800, 0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode == "batched" {
+			if len(qs) != 147 || !strings.Contains(qs[0].sql, "max_rows_to_read=217687") || qs[0].rows != 163265 {
+				t.Fatal("physical and returned budgets not partitioned separately")
+			}
+			continue
+		}
+		if len(qs) != 1 || len(qs[0].tags) != len(cfg.TargetAliases) || len(qs[0].args) != 4 {
+			t.Fatal("expected one upstream query", len(qs))
+		}
+		sql := qs[0].sql
+		for _, want := range []string{"tag IN (SELECT", "ORDER BY metricName, host, pod, instance, TIMESTAMP", "max_rows_to_read=32000000", "max_result_rows=24000000", "max_memory_usage=", "max_bytes_to_read=", "max_result_bytes=", "set_overflow_mode='throw'", "readonly=1"} {
+			if !strings.Contains(sql, want) {
+				t.Errorf("missing %s in %s", want, sql)
+			}
+		}
+		if strings.Contains(sql, "read_name") || strings.Contains(sql, "bound-") || strings.Contains(sql, "tag'") {
+			t.Fatal("unbound SQL inputs")
+		}
+	}
+}
+
+func TestInvalidUpstreamConfig(t *testing.T) {
+	for _, fields := range []string{`"queryMode":"guess","maxTotalRows":100`, `"queryMode":"upstream","maxTotalRows":100,"maxReadRows":64000001`, `"maxRows":100,"queryMode":"upstream"`, `"maxRows":200,"maxReadRows":64000001`} {
+		raw := []byte(fmt.Sprintf(`{"readMetric":"r","writeMetric":"w","targetAliases":{"a":"1"},%s}`, fields))
+		if _, _, err := SplitConfig(t.Context(), raw); err == nil {
+			t.Error("invalid sharded configuration accepted", fields)
+		}
+		if _, err := LoadConfig(raw, "test"); err == nil {
+			t.Error("invalid inline configuration accepted", fields)
+		}
+	}
+}

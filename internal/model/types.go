@@ -133,11 +133,18 @@ type FailureDomain struct {
 	NetworkPaths []string `json:"networkPaths,omitempty"`
 }
 
+const (
+	MissingTagReason = "no counter samples for tag in window"
+	NodeUnreachable  = "node endpoint unreachable"
+	NodeTimeout      = "node request timed out"
+)
+
 type MissingData struct {
-	Source   string `json:"source"`
-	Resource string `json:"resource"`
-	Field    string `json:"field"`
-	Reason   string `json:"reason"`
+	Source     string    `json:"source"`
+	Resource   string    `json:"resource"`
+	Field      string    `json:"field"`
+	Reason     string    `json:"reason"`
+	ObservedAt time.Time `json:"observedAt,omitzero"`
 }
 
 type TargetMetrics struct {

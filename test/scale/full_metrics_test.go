@@ -31,6 +31,7 @@ func counterEnd() time.Time { return epoch().Truncate(time.Minute) }
 // from the actual bound tag list and time window of each query.
 type counterSource struct {
 	mode                      string
+	end                       time.Time
 	both                      chan struct{}
 	calls, active, peak, rows atomic.Int64
 }
@@ -52,7 +53,11 @@ func (c counterConn) QueryContext(ctx context.Context, statement string, args []
 	for prior := s.peak.Load(); n > prior && !s.peak.CompareAndSwap(prior, n); prior = s.peak.Load() {
 	}
 	call := s.calls.Add(1)
-	if !strings.Contains(statement, "FROM 3fs.counters") || !strings.Contains(statement, "readonly=1") || len(args) < 5 || len(args) > 2052 || args[0].Value != "r" || args[1].Value != "w" || !args[len(args)-1].Value.(time.Time).Equal(counterEnd()) || !args[len(args)-2].Value.(time.Time).Equal(counterEnd().Add(-30*time.Minute)) {
+	end := s.end
+	if end.IsZero() {
+		end = counterEnd()
+	}
+	if !strings.Contains(statement, "FROM 3fs.counters") || !strings.Contains(statement, "readonly=1") || len(args) < 5 || len(args) > 2052 || args[0].Value != "r" || args[1].Value != "w" || !args[len(args)-1].Value.(time.Time).Equal(end) || !args[len(args)-2].Value.(time.Time).Equal(end.Add(-30*time.Minute)) {
 		return nil, errors.New("unbound counter query")
 	}
 	if s.both != nil && call <= 2 {
@@ -74,7 +79,7 @@ func (c counterConn) QueryContext(ctx context.Context, statement string, args []
 	}
 	rows := &counterRows{source: s, tags: args[2 : len(args)-2]}
 	for i := range rows.stamps {
-		rows.stamps[i] = counterEnd().Add(time.Duration(i-30) * time.Minute)
+		rows.stamps[i] = end.Add(time.Duration(i-30) * time.Minute)
 	}
 	return rows, nil
 }
@@ -128,6 +133,16 @@ func (r *counterRows) Next(dst []driver.Value) error {
 
 func (s *counterSource) provider(cfg clickhouse.Config) clickhouse.Provider {
 	return clickhouse.Provider{Config: cfg, Now: epoch, OpenDB: func(string) (*sql.DB, error) { return sql.OpenDB(s), nil }}
+}
+
+func TestCounterUnixAlignment(t *testing.T) {
+	cfg := clickhouse.Config{DSN: "test", ReadMetric: "r", WriteMetric: "w", TargetAliases: map[string]string{"one": "1"}, MaxGap: 7 * time.Second}
+	end := time.Unix(epoch().Unix()-epoch().Unix()%7, 0).UTC()
+	source := &counterSource{end: end}
+	f, err := source.provider(cfg).Collect(t.Context(), model.CollectInput{})
+	if err != nil || !f.ObservedAt.Equal(end) || len(f.Metrics) != 1 || !f.Metrics[0].WindowEnd.Equal(end) {
+		t.Fatal("7-second counter window not aligned with recovery source", err, f.ObservedAt, end)
+	}
 }
 
 func TestCounterBatches(t *testing.T) {

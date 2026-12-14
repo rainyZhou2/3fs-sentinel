@@ -40,3 +40,30 @@ func TestSplit(t *testing.T) {
 		}
 	}
 }
+
+func TestUpstreamPreflight(t *testing.T) {
+	inventory := `{"queryMode":"upstream","maxReadRows":122,"maxTotalRows":120,"readMetric":"r","writeMetric":"w","targetAliases":{"x":"1","y":"2"}}`
+	estimate := "3fs\tcounters\t3\t120\t13\n"
+	for _, test := range []struct {
+		name, input, estimate string
+		ok                    bool
+	}{
+		{"exact", inventory, estimate, true},
+		{"inherits result budget", strings.Replace(inventory, `"maxReadRows":122,`, "", 1), estimate, false},
+		{"external table exceeds budget", inventory, strings.Replace(estimate, "120", "121", 1), false},
+		{"overflow", inventory, strings.Replace(estimate, "120", "18446744073709551615", 1), false},
+		{"empty", inventory, "3fs\tcounters\t0\t0\t0", false},
+		{"wrong table", inventory, strings.Replace(estimate, "counters", "other", 1), false},
+		{"multiple results", inventory, estimate + estimate, false},
+		{"bad marks", inventory, "3fs\tcounters\t1\t120\t-", false},
+		{"oversized", inventory, strings.Repeat("0", 1025), false},
+		{"batched", strings.Replace(inventory, "upstream", "batched", 1), estimate, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := preflight(t.Context(), []byte(test.input), strings.NewReader(test.estimate))
+			if (err == nil) != test.ok {
+				t.Fatal(err)
+			}
+		})
+	}
+}

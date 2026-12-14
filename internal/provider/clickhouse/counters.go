@@ -63,15 +63,20 @@ func (a *counters) rates(tags []string) []tagRate {
 	for _, k := range keys {
 		s := a.series[k]
 		i, _ := slices.BinarySearch(tags, k.tag)
-		r := &rates[i].read
+		r, partner := &rates[i].read, &rates[i].write
+		other := seriesKey{k.tag, k.instance, a.cfg.WriteMetric}
 		if k.metric == a.cfg.WriteMetric {
-			r = &rates[i].write
+			r, partner = partner, r
+			other.metric = a.cfg.ReadMetric
 		}
+		if a.series[other] == nil {
+			partner.invalid = true
+		}
+		r.seen = true
 		if s.invalid || !s.last.After(s.first) || s.first.Sub(a.start) > a.cfg.MaxGap || a.end.Sub(s.last) > a.cfg.MaxGap {
 			r.invalid = true
 			continue
 		}
-		r.seen = true
 		r.value += float64(s.current-s.initial) / s.last.Sub(s.first).Seconds()
 	}
 	return rates
@@ -89,6 +94,9 @@ func (c Config) result(ctx context.Context, start, end time.Time, queries []coun
 			return model.Fragment{}, err
 		}
 		for i, tag := range q.tags {
+			if i%2048 == 0 && ctx.Err() != nil {
+				return model.Fragment{}, ctx.Err()
+			}
 			id, chain := c.scope(tag)
 			k := scope{id, chain}
 			idx, ok := indices[k]
@@ -113,7 +121,11 @@ func (c Config) result(ctx context.Context, start, end time.Time, queries []coun
 				if !sample.rate.seen || sample.rate.invalid {
 					m.Quality.Complete = false
 					f.Complete = false
-					f.Missing = append(f.Missing, model.MissingData{Source: f.Source, Resource: id, Field: sample.name, Reason: "missing, reset, duplicate or insufficient counter coverage"})
+					reason := "missing instance direction, reset, duplicate or insufficient counter coverage"
+					if !q.rates[i].read.seen && !q.rates[i].write.seen {
+						reason = model.MissingTagReason
+					}
+					f.Missing = append(f.Missing, model.MissingData{Source: f.Source, Resource: id, Field: sample.name, Reason: reason, ObservedAt: end})
 					continue
 				}
 				if *sample.dst == nil {

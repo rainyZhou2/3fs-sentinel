@@ -60,6 +60,45 @@ func TestCounterAggregation(t *testing.T) {
 	}
 }
 
+func TestCounterRequiresBothDirectionsForEachInstance(t *testing.T) {
+	start := time.Unix(0, 0)
+	cfg := Config{ReadMetric: "r", WriteMetric: "w", TargetAliases: map[string]string{"tag": "1"}, MaxGap: 10 * time.Second}
+	for _, missing := range []string{"r", "w"} {
+		a := newCounters(cfg, start, start.Add(20*time.Second))
+		for _, instance := range []string{"a", "b"} {
+			for _, metric := range []string{"r", "w"} {
+				if instance == "b" && metric == missing {
+					continue
+				}
+				key := seriesKey{"tag", instance, metric}
+				a.add(key, start, 0)
+				a.add(key, start.Add(10*time.Second), 20)
+			}
+		}
+		f := counterResult(t, a)
+		if f.Complete || len(f.Missing) != 1 || f.Missing[0].Field != missing || f.Missing[0].Reason == model.MissingTagReason ||
+			f.Metrics[0].ReadBPS != nil || f.Metrics[0].WriteBPS != nil || f.Metrics[0].Quality.Complete {
+			t.Errorf("missing %s hidden by another instance: %+v", missing, f)
+		}
+	}
+}
+
+func TestMissingTagEvidenceRequiresNoSamples(t *testing.T) {
+	start := time.Unix(0, 0)
+	cfg := Config{ReadMetric: "r", WriteMetric: "w", TargetAliases: map[string]string{"empty": "1", "invalid": "2"}, MaxGap: 10 * time.Second}
+	a := newCounters(cfg, start, start.Add(time.Minute))
+	a.add(seriesKey{"invalid", "x", "r"}, start, -1)
+	f := counterResult(t, a)
+	if f.Complete || len(f.Missing) != 4 {
+		t.Fatal(f)
+	}
+	for _, m := range f.Missing {
+		if !m.ObservedAt.Equal(a.end) || (m.Resource == "1") != (m.Reason == model.MissingTagReason) {
+			t.Errorf("incorrect stop-reporting evidence %+v", m)
+		}
+	}
+}
+
 func TestSharedTargetTagScopes(t *testing.T) {
 	cfg, err := LoadConfig([]byte(`{"readMetric":"r","writeMetric":"w","targetAliases":{"a":"1","b":"1","all":"1","c":"1"},"tagChains":{"a":"first","b":"second","c":"first"}}`), "test")
 	if err != nil {
