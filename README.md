@@ -72,7 +72,7 @@ bin/3fsrctl blast-radius Node "$NODE_ID" --input "$SNAPSHOT"
 bin/3fsrctl redirection Node "$NODE_ID" --input "$SNAPSHOT"
 ```
 
-The same impact and redirection commands accept `SSD`, `Rack`, and `NetworkDomain`. The model compares uniform redistribution with redistribution proportional to surviving read traffic. Missing measurements can leave utilization unknown.
+The same impact and redirection commands accept `SSD`, `Rack`, and `NetworkDomain`. The default policy evaluates both uniform redistribution and redistribution proportional to surviving read traffic. The simulator and optimizer honor the models selected in `spec.traffic.redistributionModels`. Missing measurements can leave utilization unknown.
 
 ### 3. Simulate and replay
 
@@ -122,17 +122,35 @@ bin/3fsrctl optimize-table "$TABLE_ID" --version "$TABLE_VERSION" \
 
 </details>
 
+### 4. Stage maintenance and verify recovery
+
+Use a full observation with physical placement, aligned position metrics, independent path health and measured capacity. A topology-only capture will generally block recommendations.
+
+```sh
+bin/3fsrctl plan schedule --input "$SNAPSHOT" --policy "$POLICY" --node "$NODE_ID" --node "$NEXT_ID" --max-batch 2
+bin/3fsrctl plan verify-rejoin --input "$SNAPSHOT" --after "$AFTER" --policy "$POLICY" --node "$NODE_ID"
+```
+
+[Batch planning](test/maintenance/README.md) checks the starting state, shared chains, ordered roles and projected outage. Add `--secondary-node` for an extra concurrent failure. Every batch requires a fresh observation and a new review. Verify all nodes of the actual batch by repeating `--node`. [Drill calibration](test/lab/README.md) records a forecast with `lab prepare` and scores independent observations with `lab calibrate`.
+
+## Web console
+
+Open `/console/` on the Controller HTTPS endpoint to explore nodes, targets, chains, risks and recovery tasks, simulate maintenance or look up a plan. The [console and eight v1 queries](test/console/README.md) use the existing export switch. **Enabling `api.enableExport` also grants the bearer token access to snapshot and analysis downloads across the namespace.** The console performs no changes to 3FS.
+
+![Chinese console showing risk and recovery on a synthetic cluster](test/console/overview.png)
+
 ## Deployment
 
 | Component | Responsibility |
 |---|---|
 | [`3fsrf-admin-gateway`](deploy/systemd/3fsrf-admin-gateway.service) | Runs on a management host. Only allowlisted read queries reach `admin_cli`. Clients authenticate with mTLS. |
+| [`3fsrf-collector`](deploy/collector/README.md) | Reads Linux NVMe and RDMA counters, verifies device mappings through the Gateway and publishes mTLS telemetry. |
 | [`3fsrfd`](cmd/controller) | Uses a Kubernetes Lease to elect one writer per namespace. Ready replicas can serve published snapshots from shared storage. |
 | [`3fsrctl`](internal/cli) | Captures or exports snapshots, runs offline analysis, and submits approval requests through Kubernetes. |
 
 Install the [three CRDs](config/crd) separately. Follow the [Helm installation guide](deploy/charts/3fsrf/README.md) for image digests, named Secret access, TLS, and storage. The default two replicas require separate nodes and a shared ReadWriteMany volume with cross-node locking and atomic rename. **Export and approval are disabled by default.**
 
-Topology alone cannot confirm physical placement, capacity, or end-to-end health. Optional [providers](internal/provider) ingest ClickHouse counters, FoundationDB status, device telemetry, and workload mappings. Hardware and training metrics require an upstream exporter. The standard image omits `fdbcli`. Chunk-level verification remains disabled (`chunkLevelVerified=false`).
+Topology alone cannot confirm physical placement, capacity, or end-to-end health. Optional [providers](internal/provider) ingest ClickHouse counters, FoundationDB status, device telemetry, and workload mappings. Use [sharded mapping files](test/evidence/README.md) for full position counters. Recovery byte counts, capacity, end-to-end probes and training metrics require independently measured inputs. Pin the observation policy with `StorageCluster.spec.observation.policyRef` to use the same validated revision for capture and plans. The standard image omits `fdbcli`. Chunk-level verification remains disabled (`chunkLevelVerified=false`).
 
 [Operations guide (中文)](docs/operations.md) · [Prometheus alerts](deploy/monitoring/alerts.yaml) · [Grafana dashboard](deploy/monitoring/dashboard.json)
 
@@ -145,6 +163,7 @@ Use [doctor and lab comparisons](test/lab/README.md) to check recommendation pre
 | `make verify` | Go checks, tests, race detector, builds, module checks, and Helm rendering. Includes local RWX and signing checks. Requires Helm, Python 3 and OpenSSL. |
 | `make integration KUBEBUILDER_ASSETS="$KUBEBUILDER_ASSETS"` | Isolated API server and etcd, mTLS, leader failover, and CLI replay. Requires envtest binaries and loopback access. |
 | `make scale` | At least 20 synthetic snapshot and failure simulation runs. |
+| `make scale-full` | Full synthetic counter capture across 300,000 positions, followed by maintenance simulation and replay. |
 | `make linux ARCH=amd64` | Static Linux binaries. Also supports `arm64`. |
 | `make oci ARCH=arm64` | Local Controller image archive and content verification. Requires Docker Buildx and Python 3. |
 
@@ -157,3 +176,7 @@ Local tests use synthetic 3FS output and a shared directory on one host. Product
 Useful contributions include sanitized management output with the exact 3FS revision, regression cases with expected chain states, and measured recovery traces. Remove credentials, private hostnames, and workload identifiers before sharing.
 
 **Topics** · `3fs` `distributed-storage` `storage-reliability` `failure-simulation` `ai-infrastructure` `kubernetes` `sre` `golang`
+
+### Local and field acceptance
+
+Run [isolated tests](test/lab/README.md) with `make integration`, `make clickhouse-integration` and `make scale-full`. Build unsigned Linux archives, OCI images and scan reports with [make candidate](test/packaging/README.md). The [collector](deploy/collector/README.md) accepts measured recovery counters over mTLS and checks a dedicated read-only probe. Use `lab verify` to check evidence coverage and `lab permissions` to audit the controller account. A v2 forecast pins thresholds before a drill and requires independent completion and rejoin evidence. Verify [cross-node storage and continuous failover monitoring](test/ha/README.md) separately on approved infrastructure.

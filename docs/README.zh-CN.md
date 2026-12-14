@@ -72,7 +72,7 @@ bin/3fsrctl blast-radius Node "$NODE_ID" --input "$SNAPSHOT"
 bin/3fsrctl redirection Node "$NODE_ID" --input "$SNAPSHOT"
 ```
 
-影响范围和读重定向命令也支持 `SSD`、`Rack` 和 `NetworkDomain`。模型会比较均匀分配和按存活副本原有读流量比例分配两种情景。缺少实测数据时，利用率可能显示为未知。
+影响范围和读重定向命令也支持 `SSD`、`Rack` 和 `NetworkDomain`。默认策略会比较均匀分配和按存活副本原有读流量比例分配两种情景。模拟与优化遵循 `spec.traffic.redistributionModels` 中选择的模型。缺少实测数据时，利用率可能显示为未知。
 
 ### 3. 模拟并重放
 
@@ -122,17 +122,35 @@ bin/3fsrctl optimize-table "$TABLE_ID" --version "$TABLE_VERSION" \
 
 </details>
 
+### 4. 分批评估与恢复复核
+
+准备包含物理位置、位置级指标、实测容量和独立路径健康的完整快照。仅采集管理拓扑通常会阻断维护建议。
+
+```sh
+bin/3fsrctl plan schedule --input "$SNAPSHOT" --policy "$POLICY" --node "$NODE_ID" --node "$NEXT_ID" --max-batch 2
+bin/3fsrctl plan verify-rejoin --input "$SNAPSHOT" --after "$AFTER" --policy "$POLICY" --node "$NODE_ID"
+```
+
+[分批评估](../test/maintenance/README.md)会检查已有故障、共享链、链头链尾和下线后的负载。可加 `--secondary-node` 推演额外故障。每批都要重新观测并复核，实际同时维护多个节点时重复传入 `--node`。[演练校准](../test/lab/README.md)使用 `lab prepare` 保存事件前预测，再用 `lab calibrate` 对照实测结果。
+
+## Web 控制台
+
+访问 Controller HTTPS 地址的 `/console/`，可从节点、Target、复制链逐层排查风险，查看恢复任务、模拟维护并查询已有计划。[控制台与八个 v1 查询接口](../test/console/README.md)默认关闭。**开启 `api.enableExport` 后，持有令牌的用户也能下载命名空间内的快照和分析包。** 页面不执行 3FS 变更。
+
+![使用合成数据的控制台概览](../test/console/overview.png)
+
 ## 部署
 
 | 组件 | 职责 |
 |---|---|
 | [`3fsrf-admin-gateway`](../deploy/systemd/3fsrf-admin-gateway.service) | 运行在管理节点，通过 mTLS 验证客户端身份，仅允许白名单内的只读查询调用 `admin_cli`。 |
+| [`3fsrf-collector`](../deploy/collector/README.md) | 只读采样 Linux NVMe、RDMA 指标，经 Gateway 核对物理设备映射，通过 mTLS 提供遥测。 |
 | [`3fsrfd`](../cmd/controller) | 在每个命名空间通过 Kubernetes Lease 选出一个写入副本。就绪副本均可从共享存储读取已发布的快照。 |
 | [`3fsrctl`](../internal/cli) | 采集或导出快照，执行离线分析，通过 Kubernetes 提交审批请求。 |
 
 单独安装[三个 CRD](../config/crd)，再按 [Helm 安装指南](../deploy/charts/3fsrf/README.md) 配置镜像摘要、按名称授权访问 Secret、TLS 和存储。默认两个副本需要分布在不同节点，共享的 ReadWriteMany 卷必须支持跨节点文件锁和原子重命名。**快照导出和审批默认关闭。**
 
-仅凭管理拓扑无法确认物理放置、容量或端到端健康状态。可选[数据源](../internal/provider)包括 ClickHouse 计数器、FoundationDB 状态、设备遥测和工作负载映射。硬件和训练指标需要上游采集器提供。标准镜像未包含 `fdbcli`。当前不执行 Chunk 级校验，分析结果保留 `chunkLevelVerified=false`。
+仅凭管理拓扑无法确认物理放置、容量或端到端健康状态。可选[数据源](../internal/provider)包括 ClickHouse 计数器、FoundationDB 状态、设备遥测和工作负载映射。大规模位置计数可使用[分片映射](../test/evidence/README.md)。恢复字节数、容量、端到端探针和训练指标仍需现场实测。配置 `StorageCluster.spec.observation.policyRef` 后，采集和在线计划须使用同一份已验证策略。标准镜像未包含 `fdbcli`。当前不执行 Chunk 级校验，分析结果保留 `chunkLevelVerified=false`。
 
 [运行与回滚手册](operations.md) · [Prometheus 告警](../deploy/monitoring/alerts.yaml) · [Grafana 面板](../deploy/monitoring/dashboard.json)
 
@@ -145,6 +163,7 @@ bin/3fsrctl optimize-table "$TABLE_ID" --version "$TABLE_VERSION" \
 | `make verify` | Go 静态检查、测试、竞态检测、构建、模块检查和 Helm 渲染。含共享卷与签名本机测试。需要 Helm、Python 3 和 OpenSSL。 |
 | `make integration KUBEBUILDER_ASSETS="$KUBEBUILDER_ASSETS"` | 在隔离的 API Server 和 etcd 环境验证 mTLS、主副本切换和 CLI 重放。需要 envtest 二进制和本机回环网络。 |
 | `make scale` | 至少 20 轮合成快照构建和节点故障模拟。 |
+| `make scale-full` | 全量采集 30 万个合成位置，模拟维护并校验重放。 |
 | `make linux ARCH=amd64` | 构建 Linux 静态二进制，也支持 `arm64`。 |
 | `make oci ARCH=arm64` | 构建本地 Controller 镜像归档并校验内容。需要 Docker Buildx 和 Python 3。 |
 
@@ -157,3 +176,7 @@ bin/3fsrctl optimize-table "$TABLE_ID" --version "$TABLE_VERSION" \
 欢迎提供标明 3FS 版本的脱敏管理输出、包含预期 Chain 状态的回归用例，以及真实恢复过程的观测数据。分享前请移除凭证、内部主机名和工作负载标识。
 
 **项目标签** · `3fs` `distributed-storage` `storage-reliability` `failure-simulation` `ai-infrastructure` `kubernetes` `sre` `golang`
+
+### 本机与现场验收
+
+[本机验收](../test/lab/README.md)覆盖临时 Kubernetes 控制面、[真实 ClickHouse SQL](../test/clickhouse/README.md)、回环副本故障与规模回放。[make candidate](../test/packaging/README.md)生成未签名的双架构镜像、二进制和扫描结果。[采集器](../deploy/collector/README.md)支持 mTLS 实测计数、带宽预算和独立只读探针。现场使用 `lab verify` 核查证据，`lab permissions` 核查有效授权，v2 演练记录事前门槛、独立完成时间和最终恢复状态。[跨节点共享卷、切主与长稳监测](../test/ha/README.md)须单独在获批环境执行。
