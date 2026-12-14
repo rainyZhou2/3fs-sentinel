@@ -39,10 +39,14 @@ func (p Parser) Parse(ctx context.Context, r io.Reader, accept func(model.ChainT
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		version, err := model.CanonicalVersion(row[1])
-		if err != nil {
-			return err
+		// Both CLI selector arguments are unsigned 32-bit decimal values.
+		for _, selector := range row[:2] {
+			value, err := strconv.ParseUint(selector, 10, 32)
+			if err != nil || strconv.FormatUint(value, 10) != selector {
+				return fmt.Errorf("invalid chain table selector")
+			}
 		}
+		version := row[1]
 		count, err := strconv.Atoi(row[2])
 		if err != nil || count <= 0 {
 			return fmt.Errorf("chain table %s has invalid chain count", row[0])

@@ -17,3 +17,13 @@ func TestVariableWidth(t *testing.T) {
 		}
 	}
 }
+
+func TestRejectInvalidPreferredOrder(t *testing.T) {
+	h := fmt.Sprintf("%-9s%-14s%-14s%-10s%-17s%s\n", "ChainId", "ReferencedBy", "ChainVersion", "Status", "PreferredOrder", "Target")
+	for _, ids := range []string{"[3", "3]", "[3,3]", "[4]", "[3,]"} {
+		row := fmt.Sprintf("%-9s%-14s%-14s%-10s%-17s%s", "1", "1", "1", "SERVING", ids, "3(SERVING-UPTODATE)")
+		if err := (Parser{}).Parse(t.Context(), strings.NewReader(h+row), func(Row) error { return nil }); err == nil {
+			t.Errorf("accepted %q", ids)
+		}
+	}
+}

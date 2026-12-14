@@ -1,0 +1,3 @@
+TargetId  ChainId  Role  PublicState  LocalState  NodeId  DiskIndex  UsedSize
+101       9        HEAD  SERVING      UPTODATE    1       0          12
+102       9        TAIL  PENDING      UPTODATE    2       0          12

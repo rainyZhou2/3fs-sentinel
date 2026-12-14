@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -70,7 +71,7 @@ func (p Parser) Parse(ctx context.Context, r io.Reader, accept func(Row) error) 
 		if err != nil {
 			return fmt.Errorf("chain %s: %w", row[0], err)
 		}
-		result := Row{Chain: model.Chain{ID: row[0], Version: version, PreferredTargetIDs: parseIDs(row[base]), ChunkLevelVerified: false, Quality: model.DataQuality{Source: "admin_cli/list-chains", ObservedAt: p.ObservedAt, Complete: true, Confidence: "TopologyDerived", MappingVersion: model.StateMappingV1}}}
+		result := Row{Chain: model.Chain{ID: row[0], Version: version, ChunkLevelVerified: false, Quality: model.DataQuality{Source: "admin_cli/list-chains", ObservedAt: p.ObservedAt, Complete: true, Confidence: "TopologyDerived", MappingVersion: model.StateMappingV1}}}
 		if perTable {
 			result.TableID, result.TableVersion = row[1], row[2]
 			if _, err := model.CanonicalVersion(result.TableVersion); err != nil {
@@ -91,16 +92,31 @@ func (p Parser) Parse(ctx context.Context, r io.Reader, accept func(Row) error) 
 		if len(result.Chain.OrderedTargetIDs) == 0 {
 			return fmt.Errorf("chain %s has no targets", row[0])
 		}
+		result.Chain.PreferredTargetIDs, err = parseIDs(row[base], result.Chain.OrderedTargetIDs)
+		if err != nil {
+			return fmt.Errorf("chain %s: %w", row[0], err)
+		}
 		if err := accept(result); err != nil {
 			return err
 		}
 	}
 }
 
-func parseIDs(value string) []string {
-	value = strings.TrimSuffix(strings.TrimPrefix(value, "["), "]")
-	if value == "" || value == "N/A" {
-		return nil
+func parseIDs(value string, targets []string) ([]string, error) {
+	if value == "[]" || value == "N/A" {
+		return nil, nil
 	}
-	return strings.Split(value, ",")
+	if !strings.HasPrefix(value, "[") || !strings.HasSuffix(value, "]") {
+		return nil, fmt.Errorf("malformed preferred order")
+	}
+	ids := strings.Split(value[1:len(value)-1], ",")
+	if len(ids) > len(targets) {
+		return nil, fmt.Errorf("too many preferred targets")
+	}
+	for i, id := range ids {
+		if !slices.Contains(targets, id) || slices.Contains(ids[:i], id) {
+			return nil, fmt.Errorf("unknown or repeated preferred target")
+		}
+	}
+	return ids, nil
 }
