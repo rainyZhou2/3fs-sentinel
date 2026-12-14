@@ -50,6 +50,9 @@ func (s *service) refresh(parent context.Context) {
 		return
 	}
 	s.latest.Store(&result)
+	if result.missingNodes > 0 {
+		s.logger.Warn("partial node coverage", "path", s.path, "missingNodes", result.missingNodes)
+	}
 	if result.probeErr != nil {
 		s.logger.Warn("read probe failed", "mode", result.probe.Mode, "error", result.probeErr)
 	}
@@ -104,6 +107,7 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			gauges = fmt.Sprintf("threefsrf_collector_age_seconds %f\n", now.Sub(result.oldest).Seconds())
 			if s.path == "/v1/telemetry" {
 				gauges += fmt.Sprintf("threefsrf_collector_syncing_targets %d\n", result.syncing)
+				gauges += fmt.Sprintf("threefsrf_collector_missing_nodes %d\n", result.missingNodes)
 				if p := result.probe; p != nil {
 					success := 0
 					if *p.Healthy {

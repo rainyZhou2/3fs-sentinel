@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"time"
 
@@ -85,12 +84,16 @@ type TargetMapping struct {
 	Device string `json:"physicalDevice"`
 }
 
-var fingerprintPattern = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
-
 type ReadProbe struct {
 	Observed time.Time `json:"observedAt"`
 	Healthy  *bool     `json:"healthy"`
 	Mode     string    `json:"mode"`
+}
+
+type NodeGap struct {
+	ID       string    `json:"nodeId"`
+	Observed time.Time `json:"observedAt"`
+	Reason   string    `json:"reason"`
 }
 
 type Report struct {
@@ -99,6 +102,7 @@ type Report struct {
 	Progress            []Progress             `json:"recoveryProgress,omitempty"`
 	Budgets             []PathBudget           `json:"recoveryPaths,omitempty"`
 	Nodes               []NodeMapping          `json:"nodes,omitempty"`
+	NodeGaps            []NodeGap              `json:"nodeGaps,omitempty"`
 	Targets             []TargetMapping        `json:"targets,omitempty"`
 	Domains             []model.FailureDomain  `json:"failureDomains,omitempty"`
 	Version             string                 `json:"version"`
@@ -122,7 +126,7 @@ func decode(r io.Reader, cluster string, now time.Time) (model.Fragment, error) 
 	if err != nil || len(issues) > 0 || v.Cluster != cluster || v.Version != "v1" || v.Observed.IsZero() || v.Observed.After(now) || len(v.Nodes)+len(v.Targets)+len(v.Devices)+len(v.Workloads)+len(v.Metrics)+len(v.Tasks)+len(v.Progress) == 0 {
 		return model.Fragment{}, fmt.Errorf("invalid telemetry report")
 	}
-	if v.TopologyFingerprint != "" && !fingerprintPattern.MatchString(v.TopologyFingerprint) {
+	if v.TopologyFingerprint != "" && !model.ValidTopologyFingerprint(v.TopologyFingerprint) {
 		return model.Fragment{}, fmt.Errorf("invalid telemetry topology fingerprint")
 	}
 	if err := aiworkload.Validate(v.Workloads); err != nil {
@@ -138,8 +142,24 @@ func decode(r io.Reader, cluster string, now time.Time) (model.Fragment, error) 
 		nodes[n.ID] = true
 		f.Nodes = append(f.Nodes, model.ServiceNode{ID: n.ID, Rack: n.Rack, NetworkDomain: n.NetworkDomain, Quality: q})
 	}
+	gaps := make(map[string]bool, len(v.NodeGaps))
+	if len(v.NodeGaps) > 0 && (len(v.NodeGaps)+len(v.Nodes) > 256 || v.TopologyFingerprint == "") {
+		return model.Fragment{}, fmt.Errorf("invalid partial node inventory")
+	}
+	for _, g := range v.NodeGaps {
+		if !validID(g.ID) || nodes[g.ID] || gaps[g.ID] || g.Observed.IsZero() || g.Observed.After(now) ||
+			g.Reason != model.NodeUnreachable && g.Reason != model.NodeTimeout {
+			return model.Fragment{}, fmt.Errorf("invalid missing node observation")
+		}
+		gaps[g.ID] = true
+		f.Complete = false
+		f.Missing = append(f.Missing, model.MissingData{Source: f.Source, Resource: g.ID, Field: "nodeReport", ObservedAt: g.Observed, Reason: g.Reason})
+		if g.Observed.Before(f.ObservedAt) {
+			f.ObservedAt = g.Observed
+		}
+	}
 	for _, t := range v.Targets {
-		if t.ID == "" || t.NodeID == "" || targets[t.ID] || t.Device == "" {
+		if t.ID == "" || t.NodeID == "" || targets[t.ID] || t.Device == "" || gaps[t.NodeID] {
 			return model.Fragment{}, fmt.Errorf("invalid target mapping")
 		}
 		targets[t.ID] = true
@@ -154,6 +174,12 @@ func decode(r io.Reader, cluster string, now time.Time) (model.Fragment, error) 
 		path.State = "Healthy"
 		if !*v.DataPathHealthy {
 			path.State = "Degraded"
+		}
+	}
+	if len(gaps) > 0 {
+		path.Quality.Complete = false
+		if path.State == "Healthy" {
+			path.State = "Unknown"
 		}
 	}
 	f.Paths = append(f.Paths, path)

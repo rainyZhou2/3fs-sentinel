@@ -192,16 +192,10 @@ func (e *Evidence) traffic(ctx context.Context, g *graph.Graph, p model.Policy) 
 		if !c.Quality.UsableAt(s.CreatedAt, p.Guardrails.SnapshotMaxAge) {
 			e.Block("IncompleteChain")
 		}
-		for _, tid := range c.OrderedTargetIDs {
-			t, _ := g.Target(tid)
-			if t.State != model.Serving {
-				continue
-			}
-			m, ok := g.MetricsForChainTarget(c.ID, tid)
-			if ok && m.ChainID == c.ID && m.SchemaVersion == "3fs-counters-v1" && m.QueryID == "target-io-v1" && m.Quality.Source == "clickhouse" && m.Aggregation == "counter_delta_per_second_sum" && m.UsableAt(s.CreatedAt, p) {
-				e.ClickHousePositions++
-			}
-		}
+	}
+	e.ClickHousePositions, err = g.ClickHousePositions(ctx, p)
+	if err != nil {
+		return err
 	}
 	if e.ClickHousePositions != positions {
 		e.Block("MissingClickHouse")

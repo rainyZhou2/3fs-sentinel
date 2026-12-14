@@ -47,14 +47,14 @@ func (recordedAdmin) Run(_ context.Context, name, table, _ string, w io.Writer) 
 	return result, err
 }
 
-func TestCollectorMTLS(t *testing.T) {
+func collectorTLSFixture(t *testing.T, dir string) (tlsFiles, []byte, []byte) {
+	t.Helper()
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	dir := t.TempDir()
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
 	must(err)
 	cert := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "unit"}, NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour), BasicConstraintsValid: true, IsCA: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}}
@@ -68,19 +68,41 @@ func TestCollectorMTLS(t *testing.T) {
 	for path, data := range map[string][]byte{files.CA: crt, files.Cert: crt, files.Key: pk} {
 		must(os.WriteFile(path, data, 0600))
 	}
-	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	return files, crt, pk
+}
+
+func launchGateway(t *testing.T, files tlsFiles, runner server.Runner, logger *slog.Logger) gateway {
+	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	must(err)
+	if err != nil {
+		t.Fatal(err)
+	}
 	tlsGateway, err := server.NewCertificateSource(server.TLSFiles{CertFile: files.Cert, KeyFile: files.Key, ClientCAFile: files.CA})
-	must(err)
+	if err != nil {
+		t.Fatal(err)
+	}
 	g := grpc.NewServer(grpc.Creds(credentials.NewTLS(tlsGateway.Config())))
-	gatewayv1.RegisterAdminGatewayServer(g, server.New(server.Config{ClusterID: "lab", Release: "e23f2af", AllowedClients: map[string]bool{"unit": true}, PerClientRate: 100, GlobalRate: 100}, recordedAdmin{}, logger))
+	gatewayv1.RegisterAdminGatewayServer(g, server.New(server.Config{ClusterID: "lab", Release: "e23f2af", AllowedClients: map[string]bool{"unit": true}, PerClientRate: 100, GlobalRate: 100}, runner, logger))
 	go func() {
 		if err := g.Serve(listener); err != nil && err != grpc.ErrServerStopped {
 			t.Error(err)
 		}
 	}()
 	t.Cleanup(g.Stop)
+	return gateway{Address: listener.Addr().String(), ServerName: "127.0.0.1", TLS: files}
+}
+
+func TestCollectorMTLS(t *testing.T) {
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := t.TempDir()
+	files, crt, pk := collectorTLSFixture(t, dir)
+	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	gw := launchGateway(t, files, recordedAdmin{}, logger)
 
 	root, n := sysFixture(t)
 	cfg := config{Version: "v1", Listen: "127.0.0.1:9461", Cluster: "lab", TLS: files, ClientCN: "unit", Interval: 5, Timeout: 10, MaxAge: 60, Node: &n}
@@ -101,7 +123,7 @@ func TestCollectorMTLS(t *testing.T) {
 	feed := strings.NewReplacer("2027-01-15T08:00:00Z", now.Format(time.RFC3339), "2027-01-15T07:30:00Z", now.Add(-time.Minute*30).Format(time.RFC3339)).Replace(progress)
 	write(t, dir, "sync.json", feed)
 	cfg.Node = nil
-	cfg.Aggregate = &aggregateConfig{TLS: files, Nodes: []endpoint{{ID: "1", Address: strings.TrimPrefix(url, "https://")}}, Gateways: []gateway{{Address: listener.Addr().String(), ServerName: "127.0.0.1", TLS: files}}, RecoveryFile: dir + "/sync.json"}
+	cfg.Aggregate = &aggregateConfig{TLS: files, Nodes: []endpoint{{ID: "1", Address: strings.TrimPrefix(url, "https://")}}, Gateways: []gateway{gw}, RecoveryFile: dir + "/sync.json"}
 	aggregate, url := launch(cfg)
 	p, err := telemetry.New(url+"/v1/telemetry", crt, crt, pk)
 	must(err)

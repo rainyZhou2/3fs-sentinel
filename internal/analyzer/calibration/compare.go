@@ -52,31 +52,28 @@ func CompareProjection(ctx context.Context, base, post *graph.Graph, p model.Pol
 	blast := projection.Blast
 	r.PredictedTargets = len(blast.FailedTargetIDs)
 	r.PredictedChains = len(blast.AffectedChainIDs)
-	changed := !base.SamePlacement(post)
+	changed := false
 	lost := map[string]bool{}
 	for _, t := range a.Targets {
 		if err := ctx.Err(); err != nil {
 			return r, err
 		}
 		v, ok := post.Target(t.ID)
-		if !ok || !t.Quality.Complete || !v.Quality.Complete || v.State == model.Unknown || t.State == model.Unknown || model.NormalizeState(t.RawPublicState) != t.State || model.NormalizeState(v.RawPublicState) != v.State {
+		if !ok || !t.Quality.UsableAt(a.CreatedAt, p.Guardrails.SnapshotMaxAge) || !v.Quality.UsableAt(b.CreatedAt, p.Guardrails.SnapshotMaxAge) ||
+			t.State != model.Serving || v.State != model.Serving && v.State != model.Offline || model.NormalizeState(t.RawPublicState) != t.State || model.NormalizeState(v.RawPublicState) != v.State {
 			changed = true
 			continue
 		}
-		if t.State == model.Serving && v.State != model.Serving {
+		if v.State == model.Offline {
 			lost[t.ID] = true
 		}
 	}
 	r.ObservedTargets = len(lost)
-	for _, target := range blast.FailedTargetIDs {
-		if lost[target] {
-			r.MatchedTargets++
-		}
-	}
+	r.MatchedTargets = matches(blast.FailedTargetIDs, lost)
 	observedChains := map[string]bool{}
 	for _, c := range a.Chains {
 		other, ok := post.Chain(c.ID)
-		if !ok || !c.Quality.Complete || !other.Quality.Complete {
+		if !ok || !c.Quality.UsableAt(a.CreatedAt, p.Guardrails.SnapshotMaxAge) || !other.Quality.UsableAt(b.CreatedAt, p.Guardrails.SnapshotMaxAge) {
 			changed = true
 		}
 		if ok && other.Version != c.Version {
@@ -90,20 +87,39 @@ func CompareProjection(ctx context.Context, base, post *graph.Graph, p model.Pol
 		}
 	}
 	r.ObservedChains = len(observedChains)
-	for _, chain := range blast.AffectedChainIDs {
-		if observedChains[chain] {
-			r.MatchedChains++
+	r.MatchedChains = matches(blast.AffectedChainIDs, observedChains)
+	var stopped map[string]bool
+	if !b.Quality.Complete || len(b.MissingData) > 0 {
+		var reason string
+		stopped, reason = faultGaps(base, post, p, event, lost)
+		if reason != "" {
+			r.Limitations = append(r.Limitations, "incomplete post-event evidence: "+reason)
 		}
 	}
-	if changed {
+	if changed || !base.SameFaultPlacement(post, stopped) {
 		r.Limitations = append(r.Limitations, "topology changed or unconfirmed")
 	}
 	if r.PredictedChains == 0 || r.MatchedTargets != r.PredictedTargets || r.MatchedTargets != r.ObservedTargets || r.MatchedChains != r.PredictedChains || r.MatchedChains != r.ObservedChains {
 		r.Limitations = append(r.Limitations, "failure set mismatch or no mapped chains")
 	}
-	for _, s := range []*model.ClusterSnapshot{a, b} {
-		if !s.Quality.Complete || s.ConfigChangedDuringCapture || len(s.MissingData) > 0 || s.Stale(s.CreatedAt) || !s.Capabilities.ChainVersionCapture || s.ConfigVersion == "unknown" || s.Capabilities.ConfigVersion != s.ConfigVersion {
+	if !a.Quality.Complete || len(a.MissingData) > 0 {
+		r.Limitations = append(r.Limitations, "incomplete baseline")
+	}
+	for _, g := range []*graph.Graph{base, post} {
+		s := g.Snapshot()
+		if s.ConfigChangedDuringCapture || s.ObservedAt.After(s.CreatedAt) || !s.CreatedAt.Before(planner.ValidUntil(s, p)) || !s.Capabilities.ChainVersionCapture || s.ConfigVersion == "unknown" || s.Capabilities.ConfigVersion != s.ConfigVersion {
 			r.Limitations = append(r.Limitations, "incomplete or inconsistent capture")
+			break
+		}
+		var since time.Time
+		if g == post {
+			since = event
+		}
+		if err := checkCoverage(ctx, g, p, since, len(b.MissingData) > 0); err != nil {
+			if ctx.Err() != nil {
+				return r, ctx.Err()
+			}
+			r.Limitations = append(r.Limitations, err.Error())
 			break
 		}
 	}
@@ -137,13 +153,23 @@ func CompareProjection(ctx context.Context, base, post *graph.Graph, p model.Pol
 			score.Compared++
 			mean += (math.Abs(load.ProjectedReadBPS.Upper-observed.Read) - mean) / float64(score.Compared)
 		}
-		if score.Compared > 0 {
+		if score.Compared > 0 && score.Compared == score.Predicted {
 			score.MAE = &mean
-		}
-		if score.Compared == 0 || score.Compared != score.Predicted {
+		} else {
+			score.Compared = 0
 			r.Limitations = append(r.Limitations, scenario.Model+": incomplete comparable read windows")
 		}
 		r.Models = append(r.Models, score)
 	}
 	return r, nil
+}
+
+func matches(predicted []string, observed map[string]bool) int {
+	matched := make(map[string]bool, len(observed))
+	for _, id := range predicted {
+		if observed[id] {
+			matched[id] = true
+		}
+	}
+	return len(matched)
 }

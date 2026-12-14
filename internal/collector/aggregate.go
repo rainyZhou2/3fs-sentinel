@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -14,6 +15,7 @@ import (
 	gatewayclient "github.com/3fsrf/3fs-reliability-fabric/internal/gateway/client"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/model"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/provider/admin"
+	"github.com/3fsrf/3fs-reliability-fabric/internal/provider/telemetry"
 )
 
 type aggregator struct {
@@ -119,7 +121,10 @@ func getJSON(ctx context.Context, client *http.Client, address, path string, lim
 		return nil, fmt.Errorf("HTTP response status %d", resp.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil || int64(len(raw)) > limit {
+	if err != nil {
+		return nil, fmt.Errorf("read collector response: %w", err)
+	}
+	if int64(len(raw)) > limit {
 		return nil, errors.New("invalid response size")
 	}
 	return raw, nil
@@ -135,18 +140,21 @@ func (a *aggregator) node(ctx context.Context, n endpoint) (nodeReport, error) {
 	}
 	return report, nil
 }
-func (a *aggregator) collect(ctx context.Context) (publication, error) {
-	cluster := a.provider.ClusterID
-	routing, err := a.provider.Collect(ctx, model.CollectInput{ClusterID: cluster})
-	if err != nil || !routing.Complete {
-		return publication{}, errors.New("3FS gateway capture unavailable or inconsistent")
-	}
+func (a *aggregator) readNodes(ctx context.Context) ([]nodeReport, []telemetry.NodeGap, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	nodes := make([]nodeReport, len(a.cfg.Nodes))
+	gaps := make([]telemetry.NodeGap, len(nodes))
+	const parallel = 8
+	timeout := 5 * time.Second
+	if end, ok := ctx.Deadline(); ok && len(nodes) > 0 {
+		// Budget for every batch, then leave time for the independent feed and publication.
+		batches := (len(nodes) + parallel - 1) / parallel
+		timeout = min(timeout, time.Until(end)/time.Duration(2*batches))
+	}
 	var wg sync.WaitGroup
 	var cursor atomic.Int64
-	for range min(8, len(nodes)) {
+	for range min(parallel, len(nodes)) {
 		wg.Go(func() {
 			for ctx.Err() == nil {
 				i := int(cursor.Add(1) - 1)
@@ -154,10 +162,23 @@ func (a *aggregator) collect(ctx context.Context) (publication, error) {
 					return
 				}
 				n := a.cfg.Nodes[i]
-				report, err := a.node(ctx, n)
+				attempt, stop := context.WithTimeout(ctx, timeout)
+				report, err := a.node(attempt, n)
+				stop()
 				if err != nil {
-					cancel(fmt.Errorf("node %s unavailable: %w", n.ID, err))
-					return
+					var connection *net.OpError
+					reason := model.NodeUnreachable
+					switch {
+					case errors.Is(err, context.DeadlineExceeded):
+						reason = model.NodeTimeout
+					case errors.As(err, &connection), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+					default:
+						// An authenticated rejection, invalid identity or invalid report is not an outage.
+						cancel(fmt.Errorf("node %s rejected: %w", n.ID, err))
+						return
+					}
+					gaps[i] = telemetry.NodeGap{ID: n.ID, Reason: reason, Observed: time.Now().UTC()}
+					continue
 				}
 				nodes[i] = report
 			}
@@ -165,6 +186,27 @@ func (a *aggregator) collect(ctx context.Context) (publication, error) {
 	}
 	wg.Wait()
 	if err := context.Cause(ctx); err != nil {
+		return nil, nil, err
+	}
+	reports, missing := nodes[:0], gaps[:0]
+	for i := range nodes {
+		if gaps[i].ID != "" {
+			missing = append(missing, gaps[i])
+		} else {
+			reports = append(reports, nodes[i])
+		}
+	}
+	return reports, missing, nil
+}
+
+func (a *aggregator) collect(ctx context.Context) (publication, error) {
+	cluster := a.provider.ClusterID
+	routing, err := a.provider.Collect(ctx, model.CollectInput{ClusterID: cluster})
+	if err != nil || !routing.Complete {
+		return publication{}, errors.New("3FS gateway capture unavailable or inconsistent")
+	}
+	nodes, gaps, err := a.readNodes(ctx)
+	if err != nil {
 		return publication{}, err
 	}
 	var input observations
@@ -183,6 +225,7 @@ func (a *aggregator) collect(ctx context.Context) (publication, error) {
 	if a.probe != nil {
 		input.probe, input.probeErr = a.probe.run(ctx)
 	}
+	input.gaps = gaps
 	result, err := a.history.combine(cluster, routing, nodes, input, time.Now().UTC(), a.age)
 	if err != nil || a.cfg.Counters == nil {
 		return result, err

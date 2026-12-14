@@ -5,8 +5,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"time"
 )
+
+var fingerprintPattern = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+
+func ValidTopologyFingerprint(pin string) bool { return fingerprintPattern.MatchString(pin) }
 
 func CanonicalHash(v any) (string, error) {
 	data, err := json.Marshal(v)

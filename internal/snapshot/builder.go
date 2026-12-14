@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -91,6 +92,10 @@ func (b Builder) Build(ctx context.Context, clusterID string) (*model.ClusterSna
 		fragment := result.fragment
 		if !fragment.Complete {
 			complete = false
+			// An unexplained deficit must remain visible even alongside a known outage.
+			if len(fragment.Missing) == 0 {
+				snapshot.MissingData = append(snapshot.MissingData, model.MissingData{Source: result.name, Resource: clusterID, Field: "complete", Reason: "provider did not confirm coverage", ObservedAt: fragment.ObservedAt})
+			}
 		}
 		if fragment.ObservedAt.IsZero() || fragment.ObservedAt.After(now) {
 			complete = false
@@ -150,6 +155,18 @@ func mergeFragment(snapshot *model.ClusterSnapshot, fragment model.Fragment) {
 		conflict(snapshot, fragment.Source, snapshot.ClusterID, "topologyFingerprint")
 		snapshot.ConfigChangedDuringCapture = true
 		return
+	}
+	if fragment.Source == "telemetry" && len(fragment.Missing) > 0 {
+		storage := make(map[string]bool, len(snapshot.Nodes))
+		for _, n := range snapshot.Nodes {
+			storage[n.ID] = strings.EqualFold(n.Role, "storage")
+		}
+		for _, gap := range fragment.Missing {
+			if gap.Field == "nodeReport" && (!storage[gap.Resource] || fragment.Capabilities.TopologyFingerprint == "") {
+				conflict(snapshot, fragment.Source, gap.Resource, "node")
+				return
+			}
+		}
 	}
 	if fragment.Source == "admin" {
 		snapshot.Nodes = fragment.Nodes

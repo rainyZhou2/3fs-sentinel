@@ -15,17 +15,19 @@ import (
 var identifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`)
 
 type publication struct {
-	data     []byte
-	oldest   time.Time
-	syncing  int
-	counters *syncGauge
-	probe    *telemetry.ReadProbe
-	probeErr error
-	expires  time.Time
+	data         []byte
+	missingNodes int
+	oldest       time.Time
+	syncing      int
+	counters     *syncGauge
+	probe        *telemetry.ReadProbe
+	probeErr     error
+	expires      time.Time
 }
 
 type observations struct {
 	file     []byte
+	gaps     []telemetry.NodeGap
 	remote   *recoveryFeed
 	probe    *telemetry.ReadProbe
 	probeErr error
@@ -95,6 +97,15 @@ func (h *progressHistory) combine(cluster string, a model.Fragment, nodes []node
 			storage[n.ID] = true
 		}
 	}
+	for _, gap := range in.gaps {
+		if !storage[gap.ID] || !fresh(gap.Observed, now, maxAge) {
+			return publication{}, errors.New("unexpected or stale node gap")
+		}
+		if gap.Observed.Before(result.oldest) {
+			result.oldest = gap.Observed
+		}
+	}
+	v.NodeGaps, result.missingNodes = in.gaps, len(in.gaps)
 	mapping := map[string]map[int64]string{}
 	for _, n := range nodes {
 		id := n.Node.ID
@@ -206,6 +217,9 @@ func (h *progressHistory) combine(cluster string, a model.Fragment, nodes []node
 			healthy = healthy && *device.Healthy
 		}
 		v.DataPathHealthy = &healthy
+	}
+	if result.missingNodes > 0 && v.DataPathHealthy != nil && *v.DataPathHealthy {
+		v.DataPathHealthy = nil
 	}
 	data, f, err := v.Encode(now)
 	if err != nil {
