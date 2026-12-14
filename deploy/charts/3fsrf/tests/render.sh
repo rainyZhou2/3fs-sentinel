@@ -44,3 +44,11 @@ reject --set api.enableConsole=true --set api.viewerTokenSecret=details
 reject --set api.readCluster=east --set api.summaryTokenSecret=overview
 reject --set api.enableConsole=true --set api.readCluster=east --set api.viewerTokenSecret=api-token
 reject --set api.enableConsole=true --set api.readCluster=east --set api.summaryTokenSecret=details --set 'rbac.secretNames[0]=details'
+if printf '%s\n' "$base" | grep -q 'retention-pins'; then exit 1; fi
+pinned=$(render --set storage.pinConfigMap=review-pins --set retention=0h)
+for marker in '--retention=0h' '--retention-pins-file=/etc/3fsrf-retention/pins.json' 'name: "review-pins"' 'key: pins.json, path: pins.json' 'mountPath: /etc/3fsrf-retention, readOnly: true'; do
+  printf '%s\n' "$pinned" | grep -Fq -- "$marker"
+done
+reject --set storage.pinConfigMap=../invalid
+reject --set storage.pinConfigMap=bad..name
+reject --set retention=-1h

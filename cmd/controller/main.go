@@ -36,6 +36,7 @@ func run() error {
 	ns := flag.String("namespace", os.Getenv("POD_NAMESPACE"), "managed namespace and leader election scope")
 	addr := flag.String("http-address", "127.0.0.1:8080", "HTTP listen address")
 	root := flag.String("artifact-root", "/var/lib/3fsrf/artifacts", "persistent artifact root dedicated to this namespace")
+	pinFile := flag.String("retention-pins-file", "", "absolute path to additional retention pins")
 	ttl := flag.Duration("retention", 7*24*time.Hour, "age threshold for unreferenced artifacts (0 disables pruning)")
 	tokenFile := flag.String("api-token-file", "", "API token file")
 	cert := flag.String("http-tls-cert", "", "HTTPS certificate")
@@ -50,7 +51,7 @@ func run() error {
 	proof := flag.String("approval-key-file", "", "shared approval signing key")
 	fdb := flag.String("fdbcli", "", "absolute path to fdbcli")
 	flag.Parse()
-	if len(validation.IsDNS1123Label(*ns)) != 0 || !filepath.IsAbs(*root) || *ttl != 0 && *ttl < time.Hour {
+	if len(validation.IsDNS1123Label(*ns)) != 0 || !filepath.IsAbs(*root) || *pinFile != "" && !filepath.IsAbs(*pinFile) || *ttl != 0 && *ttl < time.Hour {
 		return fmt.Errorf("invalid namespace, retention or absolute path")
 	}
 	ctx := ctrl.SetupSignalHandler()
@@ -130,10 +131,9 @@ func run() error {
 	if err := registerAPI(ctx, m, store, plans, metrics, *ns, *addr, *cert, *key, access); err != nil {
 		return err
 	}
-	if *ttl > 0 {
-		if err := m.Add(retentionWorker(m.GetAPIReader(), store, *ns, *ttl)); err != nil {
-			return err
-		}
+	worker := retentionWorker{reader: m.GetAPIReader(), store: store, namespace: *ns, ttl: *ttl, pinFile: *pinFile, metrics: newRetentionMetrics(metrics.Registry, *ttl > 0)}
+	if err := m.Add(worker.runnable()); err != nil {
+		return err
 	}
 	return m.Start(ctx)
 }

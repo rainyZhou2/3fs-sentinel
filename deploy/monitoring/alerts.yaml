@@ -31,3 +31,33 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: "{{ $labels.cluster }} has {{ $value }} chains affected by {{ $labels.reason }}"
+      - alert: ThreeFSFabricArtifactVolumeUnavailable
+        expr: (srf_leader == 1) unless ((srf_artifact_volume_success == 1) and (time() - srf_artifact_volume_timestamp_seconds < 180))
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: Check artifact volume mount and capacity sampling on the leader
+      - alert: ThreeFSFabricArtifactVolumeConstrained
+        expr: ((srf_artifact_available_bytes / srf_artifact_volume_bytes <= 0.1) or (srf_artifact_read_only == 1)) and (srf_artifact_volume_success == 1) and (srf_leader == 1)
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: Artifact volume is read-only or has at most ten percent available
+      - alert: ThreeFSFabricArtifactRetentionInterrupted
+        expr: (srf_leader == 1) unless ((srf_artifact_retention_success == 1) and (time() - srf_artifact_retention_timestamp_seconds < 1200))
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: Check controller retention failures, pin inventory, list access and volume locks
+      - alert: ThreeFSFabricArtifactRetentionBacklog
+        expr: (srf_artifact_expired_objects > 0) and (srf_artifact_retention_enabled == 1) and (srf_artifact_retention_success == 1) and (srf_leader == 1)
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: Expired artifacts remain after repeated cleanup intervals
+      - alert: ThreeFSFabricArtifactArchiveNeeded
+        expr: (srf_artifact_protected_bytes / srf_artifact_volume_bytes >= 0.8) and (srf_artifact_volume_success == 1) and (srf_artifact_retention_success == 1) and (srf_leader == 1)
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: Review archival and expansion before protected artifacts exhaust capacity

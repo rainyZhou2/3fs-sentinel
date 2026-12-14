@@ -64,11 +64,17 @@ type Server struct {
 	config                        Config
 	workers                       chan struct{}
 	exports, simulations, loading chan struct{}
-	index                         *queryIndex
+	cache                         *indexCache
+	projection                    projectionCache
+	metrics                       queryMetrics
 }
 
 func New(config Config) *Server {
-	return &Server{config: config, workers: make(chan struct{}, 2), exports: make(chan struct{}, 1), simulations: make(chan struct{}, 1), loading: make(chan struct{}, 1)}
+	registry := prometheus.NewRegistry()
+	if config.Registry != nil {
+		config.Registry = prometheus.Gatherers{config.Registry, registry}
+	}
+	return &Server{config: config, cache: newIndexCache(), metrics: newQueryMetrics(registry), workers: make(chan struct{}, 2), exports: make(chan struct{}, 1), simulations: make(chan struct{}, 1), loading: make(chan struct{}, 1)}
 }
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -156,12 +162,14 @@ func (s *Server) authorize(route string, next http.Handler) http.Handler {
 		case pool <- struct{}{}:
 			defer func() { <-pool }()
 		default:
+			s.metrics.rejected.WithLabelValues(route, role).Inc()
 			writeJSON(w, 429, map[string]string{"error": "busy"})
 			return
 		}
 		w.Header().Set("X-3fsrf-Leader", strconv.FormatBool(s.config.Leader != nil && s.config.Leader()))
 		started := time.Now()
 		next.ServeHTTP(w, r)
+		s.metrics.requests.WithLabelValues(route, role).Observe(time.Since(started).Seconds())
 		slog.Info("API access", "role", role, "route", r.Pattern, "duration", time.Since(started))
 	})
 }

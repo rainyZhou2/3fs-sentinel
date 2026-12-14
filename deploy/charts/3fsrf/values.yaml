@@ -4,6 +4,7 @@ image:
 replicas: 2
 storage:
   existingClaim: ""
+  pinConfigMap: ""
   className: ""
   size: 100Gi
 api:

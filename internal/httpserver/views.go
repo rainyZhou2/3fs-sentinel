@@ -219,7 +219,7 @@ func (v view) recoveries(ctx context.Context, g *graph.Graph) (any, error) {
 
 func (v view) simulate(ctx context.Context) (any, error) {
 	action := v.action()
-	result, err := v.index.project(ctx, model.SimulationInput{
+	result, err := v.projection.project(ctx, v.index, model.SimulationInput{
 		SnapshotHash: v.hash, ChainConfigVersion: v.snapshot.ConfigVersion, PolicyHash: v.policyHash,
 		Policy: v.policy, SimulatorVersion: simulator.Version, Actions: []model.Action{action},
 	})

@@ -131,11 +131,12 @@ func (q selection) action() model.Action {
 }
 
 type view struct {
-	index            *queryIndex
-	cacheHit         bool
-	snapshot         *model.ClusterSnapshot
-	policy           model.Policy
-	hash, policyHash string
+	index               *queryIndex
+	cacheHit, beforeHit bool
+	projection          *projectionCache
+	snapshot            *model.ClusterSnapshot
+	policy              model.Policy
+	hash, policyHash    string
 	selection
 }
 
@@ -148,7 +149,7 @@ func policyFor(c CaptureStatus, cluster string) model.Policy {
 
 // Limit the total work before decoding a potentially large shared artifact.
 // GetSnapshot subsequently verifies the address and every section digest.
-func (s *Server) readView(ctx context.Context, q selection, c CaptureStatus) (view, string) {
+func (s *Server) readView(ctx context.Context, route string, q selection, c CaptureStatus) (view, string) {
 	hash := q.Get("hash")
 	if hash == "" {
 		hash = c.Hash
@@ -159,7 +160,11 @@ func (s *Server) readView(ctx context.Context, q selection, c CaptureStatus) (vi
 	}
 	limits := artifact.DefaultLimits()
 	manifest, err := artifact.ReadManifest(path, limits)
-	if err != nil || manifest.ContentHash != hash || manifest.ClusterID != q.Get("cluster") || manifest.APIVersion != model.SnapshotAPIVersion {
+	if err != nil || manifest.ContentHash != hash || manifest.APIVersion != model.SnapshotAPIVersion {
+		s.invalidateIndex(hash)
+		return view{}, "snapshot_unavailable"
+	}
+	if manifest.ClusterID != q.Get("cluster") {
 		return view{}, "snapshot_unavailable"
 	}
 	var bytes int64
@@ -171,7 +176,11 @@ func (s *Server) readView(ctx context.Context, q selection, c CaptureStatus) (vi
 	if bytes > 256<<20 || rows > 1000000 {
 		return view{}, "query_too_large"
 	}
-	idx, hit, err := s.indexFor(ctx, path, manifest, limits)
+	scope := historyIndex
+	if hash == c.Hash {
+		scope = currentIndex
+	}
+	idx, hit, err := s.indexFor(ctx, indexRequest{route: route, scope: scope, path: path, manifest: manifest, bytes: bytes})
 	if err != nil {
 		return view{}, "snapshot_unavailable"
 	}
@@ -187,7 +196,7 @@ func (s *Server) readView(ctx context.Context, q selection, c CaptureStatus) (vi
 	if c.ObservationPolicyHash != "" && c.ObservationPolicyHash != ph || q.Has("policyHash") && q.Get("policyHash") != ph {
 		return view{}, "policy_changed"
 	}
-	return view{index: idx, cacheHit: hit, snapshot: snap, selection: q, policy: p, hash: hash, policyHash: ph}, ""
+	return view{index: idx, projection: &s.projection, cacheHit: hit, snapshot: snap, selection: q, policy: p, hash: hash, policyHash: ph}, ""
 }
 
 func (v view) current(c CaptureStatus) bool {
@@ -229,7 +238,7 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request, route string, fil
 		fail(observationStatus(err), "cluster_unavailable")
 		return
 	}
-	v, reason := s.readView(ctx, q, latest)
+	v, reason := s.readView(ctx, route, q, latest)
 	if reason != "" {
 		switch reason {
 		case "query_too_large":
@@ -247,7 +256,7 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request, route string, fil
 	}
 	var data any
 	if route == "trends" {
-		data, err = s.trends(ctx, v, latest)
+		data, err = s.trends(ctx, &v, latest)
 	} else {
 		data, err = v.result(ctx, route)
 	}
@@ -272,6 +281,9 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request, route string, fil
 	age := max(0, int64(now.Sub(snap.ObservedAt)/time.Second))
 	stale := v.stale(now)
 	w.Header().Set("X-3fsrf-Index-Hit", strconv.FormatBool(v.cacheHit))
+	if v.Has("before") {
+		w.Header().Set("X-3fsrf-Before-Index-Hit", strconv.FormatBool(v.beforeHit))
+	}
 	w.Header().Set("X-3fsrf-Age-Seconds", strconv.FormatInt(age, 10))
 	w.Header().Set("X-3fsrf-Stale", strconv.FormatBool(stale))
 	meta := map[string]any{

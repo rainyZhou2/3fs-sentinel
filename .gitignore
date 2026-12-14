@@ -6,6 +6,7 @@
 /docs/*
 !/docs/README.zh-CN.md
 !/docs/operations.md
+!/docs/capacity.md
 !/docs/media/
 /docs/media/*
 !/docs/media/node-failure.png

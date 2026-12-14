@@ -46,10 +46,10 @@ Controller 将页面、样式和脚本编入同一个二进制。使用浏览器
 | `simulate` | 必填 `action` 和 `id`，可选 `limit` 和 `offset` | 基线和候选风险链数、影响范围、检查结果、维护阶段及 `impacts` 分页 |
 
 - 列表支持 `q`（区分大小写的 ID 子串）、`offset`（从 0 开始的非负整数）和 `limit`（默认 25，范围 1–100）。`id` 精确匹配，与 `q` 互斥。`state` 可取 Serving、Syncing、Offline、Unknown。筛选条件同时生效。禁止重复参数、空参数和未声明参数。
-- 列表结果为 `data.items`、`data.total`、`data.offset` 和 `data.limit`。按照不可变快照中各节的键顺序或分析器的确定性链顺序分页。查找结束时返回空数组。每次查询重新校验快照清单、内容哈希和数据段。每个副本最多复用一份快照图和一份按完整模拟输入摘要绑定的结果，最长复用 2 分钟，访问时过期淘汰。命中后仍逐段流式核验，避免返回已经丢失或改写的证据。检查 `X-3fsrf-Index-Hit`。保留期结束后，原哈希可能不可读。
+- 列表结果为 `data.items`、`data.total`、`data.offset` 和 `data.limit`。按照不可变快照中各节的键顺序或分析器的确定性链顺序分页。查找结束时返回空数组。每次查询重新校验快照清单、内容哈希和数据段。主快照的索引复用状态见 `X-3fsrf-Index-Hit`。带 `before` 的趋势查询另返回 `X-3fsrf-Before-Index-Hit`，两者分别取 `true` 或 `false`，复用同一并发加载结果也计为命中。命中后仍逐段流式核验，避免返回已经丢失或改写的证据。保留期结束后，原哈希可能不可读。
 - 模拟支持单个动作 `EvaluateMaintenance`、`FailNode`、`FailSSD`、`FailRack` 或 `FailNetworkDomain`。节点维护使用节点 ID。仅对最新、完整、版本可确认且未过期的基线执行，结束时重新检查快照和策略。同一模拟的结果可复用，仍重查最新观测。另支持 `EvaluateMaintenanceBatch`，id 为逗号分隔的节点，secondary 为可选的额外故障节点。模拟结论限于模型，`chunkLevelVerified` 始终为 false。
 - `meta` 含集群 ID、快照哈希、配置版本、策略名与哈希、观测时间、服务器时间、年龄（秒）、有效截止时间、采集完整性、当前版本和模拟可用性。时刻使用 RFC 3339。对照 `X-3fsrf-Leader`、`X-3fsrf-Age-Seconds` 和 `X-3fsrf-Stale` 查看服务副本和数据年龄。过期、历史或采集降级数据可供查看。控制器缓存反映各副本最后观察到的状态，不保证跨资源原子视图。
-- 每副本两个常规查询名额，另为模拟和导出各保留一个名额。请求上下文预算 30 秒，同步文件读取与建图阶段结束后检查取消。查询串上限 4096 字节，单个值最多 512 字节，集群 ID 最长 128 个字符。在线查询快照的各节合计限 256 MiB 和 100 万行，响应上限 4 MiB。大规模分析请使用离线工具。
+- 每副本两个常规查询名额，模拟和趋势共用一个名额，导出另有一个名额。查询上下文预算 30 秒。等待加载、读取 JSONL 分块和解析每行前均检查取消。单次阻塞文件读取、单行解析以及同步建图仍需完成本次调用才能响应取消。查询串上限 4096 字节，单个值最多 512 字节，集群 ID 最长 128 个字符。在线查询快照的各节合计限 256 MiB 和 100 万行，响应上限 4 MiB。大规模分析请使用离线工具。
 
 | HTTP 状态 | `error` 与处置 |
 |---|---|
@@ -58,9 +58,36 @@ Controller 将页面、样式和脚本编入同一个二进制。使用浏览器
 | 404 | `cluster_unavailable` 或 `snapshot_unavailable`，检查集群、策略、快照保留与完整性。未启用时路由不存在 |
 | 409 | `baseline_unavailable`、`baseline_changed`、`policy_changed` 或 `invalid_policy`，核对策略并刷新快照 |
 | 413 | `query_too_large` 或 `response_too_large`，改用离线分析或缩小页大小 |
-| 422 | `analysis_unavailable`，核对资源、证据和恢复预算 |
+| 422 | `analysis_unavailable`，核对资源、证据和恢复预算。`workload_budget_exceeded` 见[作业关联预算](../history/README.md) |
 | 429 | `busy`，稍后再试 |
 | 500 / 503 / 504 | `encoding_failed`、`cluster_unavailable` 或 `query_timeout`，检查 Controller 和存储状态 |
+
+## 索引容量与指标
+
+每个副本对当前和历史快照分别保留最多两份索引，每类最多 192 MiB。按已验清单的各分段字节之和计费。达到条目或容量上限时，在同类中按最近使用顺序淘汰。单份超过缓存预算但仍在在线查询限额内的快照仅供本次访问。索引从构建完成起有效 2 分钟，访问不续期，核验结束时再次检查期限。另保留一份按模拟输入摘要和索引期限绑定的模拟结果。每次请求仍检查集群、授权、策略和新鲜度。
+
+并发请求可共享同一摘要的解码和建图。每副本至多一个冷加载，最多解码 256 MiB 的分段和 100 万行。命中后的校验独立进行。等待者取消不影响原请求，首次加载者取消时允许其他请求接手一次。预算约束的是已验分段规模。Go 堆、索引展开、模拟、分析中仍被引用的已淘汰数据及其他控制器任务均会影响实际 RSS。上线前须用现场数据测量峰值，不能据此保证 Pod 内存上限。
+
+`/metrics` 复用 Controller 的指标入口。标签只取已知路由、角色、分区或结果，不携带集群、快照或节点 ID。
+
+| 指标 | 含义 |
+|---|---|
+| `srf_console_request_duration_seconds`、`srf_console_rejections_total` | 按路由及角色统计已接收请求的耗时和名额耗尽时的 429 次数 |
+| `srf_console_index_total` | 每份索引的结果，分为命中 `hit`、并发共享 `shared`、重建 `rebuilt`、超预算未缓存 `bypass` 和错误 `error` |
+| `srf_console_index_build_duration_seconds` | 分段解码和建图耗时，不含等待加载名额的时间 |
+| `srf_console_index_verified_bytes_total` | 完整核验成功的分段字节，含冷载入，不计校验中断的部分读量 |
+| `srf_console_index_entries`、`srf_console_index_bytes` | 当前和历史分区内持有的条目与计费字节，过期条目于下次访问该分区时清理 |
+
+缓存只驻留在单个进程内。切换回旧版 Controller 就会清空，旧版仅提供主快照命中标头。无需迁移工件、调整权限或新增配置。
+
+### 混合查询基准
+
+```sh
+go test -mod=readonly -run '^$' -bench '^BenchmarkAuditTrendCache$' -benchtime=1x -count=1 -v ./test/scale
+go test -mod=readonly -run '^$' -bench '^BenchmarkConcurrentTrendPages$' -benchtime=1x -count=1 -v ./test/scale
+```
+
+两条命令均直接调用本地 HTTP 处理器，使用 128 节点、10 万链、30 万位置和 5000 作业的合成数据。通过前移观测时间构造第二份不同摘要的快照，计数窗口相同。每页 25 条。第一条串行运行七次，按链、链、趋势、链、趋势、趋势、链的顺序记录每次请求的命中状态、延迟和进程累计分配增量。第二条同时请求链、Target 和趋势，首轮冷启动后各取 20 个热分页样本，按路由报告第 19 个顺序统计值作为 P95。全程核对主快照和早期快照各只冷载入一次。峰值 RSS 包含造数和准备阶段。两种测试均未覆盖真实共享卷和线上网络。
 
 ## 回归测试
 

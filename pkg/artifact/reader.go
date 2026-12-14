@@ -167,12 +167,27 @@ func readObject(root *os.Root, s Section, limits Limits, dst any) error {
 	})
 }
 
-func readJSONL[T any](root *os.Root, s Section, limits Limits, dst *[]T) error {
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (r contextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.r.Read(p)
+}
+
+func readJSONL[T any](ctx context.Context, root *os.Root, s Section, limits Limits, dst *[]T) error {
 	return readSection(root, s, func(r io.Reader) error {
-		scan := bufio.NewScanner(r)
+		scan := bufio.NewScanner(contextReader{ctx, r})
 		scan.Buffer(make([]byte, min(65536, limits.MaxRecordBytes+1)), limits.MaxRecordBytes+1)
 		var n uint64
 		for scan.Scan() {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if n >= s.Rows {
 				return fmt.Errorf("unexpected extra row")
 			}
@@ -194,6 +209,22 @@ func readJSONL[T any](root *os.Root, s Section, limits Limits, dst *[]T) error {
 }
 
 func ReadSnapshot(dir string, limits Limits) (*model.ClusterSnapshot, Manifest, error) {
+	return readSnapshot(context.Background(), dir, "", limits)
+}
+
+// ReadSnapshotAt pins the manifest before decoding so a replaced directory
+// cannot increase the workload accepted by a caller's admission check.
+func ReadSnapshotAt(ctx context.Context, dir, hash string, limits Limits) (*model.ClusterSnapshot, Manifest, error) {
+	if !ValidHash(hash) {
+		return nil, Manifest{}, fmt.Errorf("invalid snapshot hash")
+	}
+	return readSnapshot(ctx, dir, hash, limits)
+}
+
+func readSnapshot(ctx context.Context, dir, hash string, limits Limits) (*model.ClusterSnapshot, Manifest, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, Manifest{}, err
+	}
 	root, err := openDirectory(dir)
 	if err != nil {
 		return nil, Manifest{}, err
@@ -202,6 +233,9 @@ func ReadSnapshot(dir string, limits Limits) (*model.ClusterSnapshot, Manifest, 
 	m, err := readManifest(root, limits, false)
 	if err != nil {
 		return nil, m, err
+	}
+	if hash != "" && hash != m.ContentHash {
+		return nil, m, fmt.Errorf("snapshot content address mismatch")
 	}
 	if m.APIVersion != model.SnapshotAPIVersion {
 		return nil, m, fmt.Errorf("expected snapshot")
@@ -218,29 +252,32 @@ func ReadSnapshot(dir string, limits Limits) (*model.ClusterSnapshot, Manifest, 
 		return nil, m, fmt.Errorf("embedded sections in cluster metadata")
 	}
 	for _, s := range m.Sections {
+		if err := ctx.Err(); err != nil {
+			return nil, m, err
+		}
 		switch s.Name {
 		case "cluster":
 			continue
 		case "nodes":
-			err = readJSONL(root, s, limits, &v.Nodes)
+			err = readJSONL(ctx, root, s, limits, &v.Nodes)
 		case "targets":
-			err = readJSONL(root, s, limits, &v.Targets)
+			err = readJSONL(ctx, root, s, limits, &v.Targets)
 		case "chains":
-			err = readJSONL(root, s, limits, &v.Chains)
+			err = readJSONL(ctx, root, s, limits, &v.Chains)
 		case "chainTables":
-			err = readJSONL(root, s, limits, &v.ChainTables)
+			err = readJSONL(ctx, root, s, limits, &v.ChainTables)
 		case "failureDomains":
-			err = readJSONL(root, s, limits, &v.FailureDomains)
+			err = readJSONL(ctx, root, s, limits, &v.FailureDomains)
 		case "metricWindows":
-			err = readJSONL(root, s, limits, &v.Metrics)
+			err = readJSONL(ctx, root, s, limits, &v.Metrics)
 		case "recoveryTasks":
-			err = readJSONL(root, s, limits, &v.Recoveries)
+			err = readJSONL(ctx, root, s, limits, &v.Recoveries)
 		case "workloads":
-			err = readJSONL(root, s, limits, &v.Workloads)
+			err = readJSONL(ctx, root, s, limits, &v.Workloads)
 		case "paths":
-			err = readJSONL(root, s, limits, &v.Paths)
+			err = readJSONL(ctx, root, s, limits, &v.Paths)
 		case "missingData":
-			err = readJSONL(root, s, limits, &v.MissingData)
+			err = readJSONL(ctx, root, s, limits, &v.MissingData)
 		default:
 			return nil, m, fmt.Errorf("unsupported section")
 		}
@@ -248,8 +285,14 @@ func ReadSnapshot(dir string, limits Limits) (*model.ClusterSnapshot, Manifest, 
 			return nil, m, err
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, m, err
+	}
 	if err := v.Validate(); err != nil {
 		return nil, m, fmt.Errorf("snapshot validation: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, m, err
 	}
 	return &v, m, nil
 }

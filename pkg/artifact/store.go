@@ -218,7 +218,7 @@ func (s Store) Prune(ctx context.Context, before time.Time, protected map[string
 		return 0, err
 	}
 	defer entries.Close()
-	count := 0
+	count, scanned := 0, 0
 	for count < maxDeletes {
 		batch, err := entries.ReadDir(128)
 		if errors.Is(err, io.EOF) {
@@ -226,6 +226,10 @@ func (s Store) Prune(ctx context.Context, before time.Time, protected map[string
 		}
 		if err != nil {
 			return count, err
+		}
+		scanned += len(batch)
+		if scanned > maxInventoryEntries {
+			return count, errors.New("artifact retention entry budget exceeded")
 		}
 		for _, entry := range batch {
 			if err := ctx.Err(); err != nil {
@@ -255,6 +259,9 @@ func (s Store) Prune(ctx context.Context, before time.Time, protected map[string
 				return count, err
 			}
 			current, err := os.Lstat(path)
+			if ctx.Err() != nil {
+				return count, errors.Join(ctx.Err(), lock.Close())
+			}
 			if err == nil && os.SameFile(current, info) && current.ModTime().Before(before) {
 				if temporary {
 					err = errors.Join(os.RemoveAll(path), syncDirectory(dir))

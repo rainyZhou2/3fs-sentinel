@@ -27,6 +27,11 @@
     "storage": {
       "type": "object",
       "properties": {
+        "pinConfigMap": {
+          "type": "string",
+          "pattern": "^$|^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$",
+          "maxLength": 253
+        },
         "existingClaim": {
           "type": "string",
           "pattern": "^$|^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
@@ -183,7 +188,7 @@
     },
     "retention": {
       "type": "string",
-      "pattern": "^[1-9][0-9]*h$"
+      "pattern": "^(0|[1-9][0-9]*)h$"
     },
     "fdbcli": {
       "type": "string",

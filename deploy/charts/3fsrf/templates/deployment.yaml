@@ -70,6 +70,9 @@ spec:
             - --summary-token-file=/credentials/api/summary
             {{- end }}
             - --retention={{ .Values.retention }}
+            {{- if .Values.storage.pinConfigMap }}
+            - --retention-pins-file=/etc/3fsrf-retention/pins.json
+            {{- end }}
             {{- with .Values.fdbcli }}
             - {{ printf "--fdbcli=%s" . | quote }}
             {{- end }}
@@ -108,6 +111,9 @@ spec:
           volumeMounts:
             - {name: artifacts, mountPath: /var/lib/3fsrf/artifacts}
             - {name: scratch, mountPath: /tmp}
+            {{- if .Values.storage.pinConfigMap }}
+            - {name: retention-pins, mountPath: /etc/3fsrf-retention, readOnly: true}
+            {{- end }}
             - {name: api, mountPath: /credentials/api, readOnly: true}
             {{- if .Values.approval.enabled }}
             - {name: webhook, mountPath: /credentials/webhook, readOnly: true}
@@ -118,6 +124,14 @@ spec:
         - name: artifacts
           persistentVolumeClaim:
             claimName: {{ default (include "3fsrf.name" .) .Values.storage.existingClaim | quote }}
+        {{- with .Values.storage.pinConfigMap }}
+        - name: retention-pins
+          configMap:
+            name: {{ . | quote }}
+            defaultMode: 288
+            items:
+              - {key: pins.json, path: pins.json}
+        {{- end }}
         - name: api
           projected:
             defaultMode: 288

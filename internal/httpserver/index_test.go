@@ -93,7 +93,7 @@ func TestIndexVerificationAndCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	consoleGet(t, h, path, "unit", 404)
-	if s.index != nil {
+	if len(s.cache.pools[currentIndex].entries) != 0 {
 		t.Fatal("corrupt index retained")
 	}
 }

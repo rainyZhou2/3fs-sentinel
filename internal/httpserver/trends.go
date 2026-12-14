@@ -15,7 +15,7 @@ func (q selection) historyOptions() history.Options {
 
 // Keep the online comparison bounded to one baseline and one earlier
 // observation. Both must pass the same store, policy and cluster checks.
-func (s *Server) trends(ctx context.Context, v view, c CaptureStatus) (history.Report, error) {
+func (s *Server) trends(ctx context.Context, v *view, c CaptureStatus) (history.Report, error) {
 	count := 1
 	if v.Has("before") {
 		count++
@@ -25,10 +25,11 @@ func (s *Server) trends(ctx context.Context, v view, c CaptureStatus) (history.R
 			return v.index.graph, v.hash, nil
 		}
 		q := selection{Values: url.Values{"cluster": {v.snapshot.ClusterID}, "hash": {v.Get("before")}, "policyHash": {v.policyHash}}}
-		prior, reason := s.readView(ctx, q, c)
+		prior, reason := s.readView(ctx, "trends", q, c)
 		if reason != "" {
 			return nil, "", errors.New(reason)
 		}
+		v.beforeHit = prior.cacheHit
 		return prior.index.graph, prior.hash, nil
 	})
 }
