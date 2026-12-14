@@ -36,3 +36,12 @@ jobs:
           for arch in arm64 amd64; do
             make oci ARCH="$arch"
           done
+      - name: Check source, both Linux builds and OCI archives
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.8.0
+          file=trivy_0.74.0_Linux-64bit.tar.gz
+          tools=$(mktemp -d)
+          curl -fsSL --max-time 120 --retry 2 "https://github.com/aquasecurity/trivy/releases/download/v0.74.0/$file" -o "$tools/$file"
+          echo "2ae6fe3ee734b7fdf11335663e18c75ea12dccc76062f09f164a3b0f8be4371a  $tools/$file" | sha256sum -c -
+          tar -xzf "$tools/$file" -C "$tools" trivy
+          PATH="$tools:$(go env GOPATH)/bin:$PATH" make security

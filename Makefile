@@ -11,7 +11,7 @@ HELM ?= helm
 .PHONY: verify vet integration chart-test scale linux
 all: test build
 
-verify: vet test race build chart-test
+verify: vet test race build chart-test acceptance-tests
 	@go mod verify
 	@go mod tidy -diff
 	@test -z "$$(gofmt -l api cmd internal pkg test)"
@@ -66,3 +66,26 @@ clean:
 oci: linux
 	@docker buildx build --network=none --platform=linux/$(ARCH) --provenance=false --output=type=oci,dest=dist/3fsrfd-$(ARCH).oci.tar -f deploy/Containerfile dist/linux-$(ARCH)
 	@python3 test/packaging/verify_oci.py $(ARCH)
+
+.PHONY: acceptance-tests soak security sbom verify-signature sign-archives source-security
+acceptance-tests:
+	@python3 -m unittest discover -s test/ha
+	@python3 -m unittest discover -s test/packaging
+
+soak:
+	@go run ./test/scale -iterations 20 -soak 24h -max-rss-bytes 4294967296 -max-goroutine-growth 0
+
+source-security:
+	@python3 test/packaging/security.py source dist/source-checks
+
+sbom:
+	@python3 test/packaging/security.py sbom dist/sbom
+
+security:
+	@python3 test/packaging/security.py check dist/security
+
+sign-archives:
+	@python3 test/packaging/security.py sign dist/signed
+
+verify-signature:
+	@python3 test/packaging/security.py verify dist/signed

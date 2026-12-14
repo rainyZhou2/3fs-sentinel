@@ -1,0 +1,30 @@
+# 发布前验证
+
+在隔离、受控的工作目录下执行。需要 Go 1.26.12、Docker Buildx、Python 3、OpenSSL、govulncheck v1.8.0 和 [Trivy 0.74.0](https://github.com/aquasecurity/trivy/releases/tag/v0.74.0)。从受信渠道核实工具摘要。CI 固定 Linux x86_64 包的 SHA-256。扫描需要可用的 Go 漏洞库和新鲜的 Trivy 数据库。详见 [文件系统扫描参数](https://trivy.dev/latest/docs/references/configuration/cli/trivy_filesystem/) 和 [镜像扫描参数](https://trivy.dev/latest/docs/references/configuration/cli/trivy_image/)。
+
+```sh
+make verify
+make oci ARCH=arm64
+make oci ARCH=amd64
+make source-security
+make sbom
+make security
+```
+
+- `source-security` 检查 Go 可达漏洞、文件中的 Secret 和许可证。源码扫描排除 .git、bin 和 dist。许可证分类需由发布负责人复核。扫描不检查 Git 历史或未提供的私有依赖。
+- `sbom` 校验 OCI 平台、摘要、用户、权限、入口与本地二进制内容，分别为两组 Linux 二进制和两个镜像生成 CycloneDX 清单。该命令不扫描漏洞。
+- `security` 组合以上检查，并扫描二进制目录和解包后的 OCI 镜像中的漏洞及 Secret。任一 Secret 发现、未知或高危及以上漏洞或许可证、扫描器失败、空包清单、空源许可证清单、输入变化均阻断。只输出计数，未扫描的种类不计数。敏感原始报告不进入发布包。需要调查时在受限环境对相同输入复扫。
+- 以上命令分别创建 dist/source-checks、dist/sbom 和 dist/security。每次使用新的输出目录，避免混用历史记录。检查退出码，只有完整成功的结果才会发布到目标目录。CI 不读取签名密钥。定制 fdbcli 镜像需按真实构建另做 SBOM、许可证和安全审核。
+
+## 归档签名与回退
+
+仅由授权发布流程从干净的 Git 工作树执行。SIGNING_KEY 指向仓库外仅所有者可读的受控 RSA 或 ECDSA 私钥文件，VERIFY_PUBLIC_KEY 指向通过独立可信渠道获得的公钥文件。不要将密钥内容放入环境变量。确保构建目录只允许该作业写入。
+
+```sh
+make sign-archives
+make verify-signature
+```
+
+签名阶段重新构建两种架构、重新扫描，并将提交号、工具版本、扫描摘要、四份 SBOM、六个程序和两个镜像归档绑定到 dist/signed/SHA256SUMS。用 OpenSSL 对清单签名并立即验签。核验方需要相同的 dist 文件布局、公钥、Python 和 OpenSSL。独立核对预期提交号、公钥和部署镜像摘要，避免回放旧版本。此流程不推送镜像，不生成远程仓库签名。
+
+回退时选择独立保管的前一版本归档，在隔离目录重新验签，核对 CRD、证据格式和配置兼容性后按[运行手册](../../docs/operations.md)恢复。签名失败、文件缺失或摘要不符时停止。单元测试使用临时 ECDSA 密钥覆盖签名、篡改拒绝和私钥权限，未使用实际发布密钥。
