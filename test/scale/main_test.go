@@ -1,0 +1,22 @@
+package main
+
+import (
+	"testing"
+)
+
+func TestRun(t *testing.T) {
+	root := t.TempDir()
+	result, err := run(t.Context(), root, shape{Nodes: 8, Chains: 120, Workloads: 12}, 2, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Iterations != 2 || result.AffectedChains == 0 || result.ArtifactBytes == 0 || result.MetricSeries == 0 || result.ResultHash == "" || result.SimulationP95MS <= 0 || result.CaptureP95MS <= 0 {
+		t.Fatalf("incomplete report %+v", result)
+	}
+}
+
+func TestRejectInvalidShape(t *testing.T) {
+	if _, err := run(t.Context(), t.TempDir(), shape{Nodes: 2, Chains: 4}, 1, 0); err == nil {
+		t.Error("accepted undersized topology")
+	}
+}
