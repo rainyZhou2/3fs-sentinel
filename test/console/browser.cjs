@@ -81,9 +81,16 @@ const capture = process.env.CONSOLE_SCREENSHOTS;
     await content.getByText("查询计划").click();
     await content.getByText("Simulated",{exact:true}).waitFor();
     assert.equal(await content.locator("svg[onload]").count(),0);
+    await content.locator("input").fill("plan-02");
+    await content.getByText("查询计划").click();
+    await content.getByText("复核批准批次的恢复状态").click();
+    await content.getByText("当前恢复条件",{exact:true}).waitFor();
+    const output=await content.innerText();
+    await screenshot("review-rejoin");
     await page.getByRole("button",{name:"断开连接"}).click();
     assert.equal(await content.innerText(),"");
     assert.deepEqual(await page.evaluate(()=>[localStorage.length,sessionStorage.length]),[0,0]);
     assert.deepEqual(errors,[]);
+    assert(output.includes("sha256:"+"b".repeat(64))&&output.includes("DataPath degraded"),output);
   } finally {await browser.close();}
 })().catch(error => {console.error(error); process.exitCode=1;});

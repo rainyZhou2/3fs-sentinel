@@ -93,6 +93,11 @@ function updateAge() {
   $("subtitle").replaceChildren(badge(label,stale||!meta.canSimulate?"caution":"good"),"  "+timestamp(meta.observedAt)+" · 配置 v"+meta.configVersion);
   $("warning").textContent=(stale||!meta.canSimulate) ?
     "当前快照仅供查看。请确认最近一次采集完整、版本一致且未过期，再刷新快照进行模拟。" : "";
+  const verdict=$("rejoin-result");
+  if (verdict && Date.parse(meta.serverTime)+(Date.now()-receivedAt)>=Number(verdict.dataset.until)) {
+    verdict.textContent="复核已过期，请重新检查";
+    verdict.className="tag caution";
+  }
   if ($("run")) $("run").disabled=stale||!meta.canSimulate;
 }
 function bind(response,info) {
@@ -480,7 +485,26 @@ function plan(result,data,name) {
     check.onclick=()=>{
       details.replaceChildren();
       load("rejoin",{name,uid:data.binding.planUID,hash:data.analysisArtifactHash},v=>{
-        details.append(facts({"当前恢复条件":v.rejoined?"满足":"未满足","核验节点":v.nodes.join(", "),"新快照":v.after,"有效期":timestamp(v.validUntil),"原因":v.reasons?.join(" · ")||"—"}));
+        const checks=v.checks||[];
+        const failed=checks.filter(c=>!["Pass","NotApplicable"].includes(c.status));
+        const valid=v.planUID===data.binding.planUID && v.analysisHash===data.analysisArtifactHash &&
+          (!data.snapshot || data.snapshot.hash===v.beforeHash) && (!data.binding.policyHash || data.binding.policyHash===v.policyHash) &&
+          [v.beforeHash,v.afterHash,v.policyHash,v.analysisHash].every(x=>/^sha256:[a-f0-9]{64}$/.test(x)) &&
+          v.beforeHash!==v.afterHash && Number.isFinite(Date.parse(v.validUntil)) && typeof v.rejoined==="boolean" &&
+          new Set(checks.map(c=>c.dimension)).size===checks.length && checks.every(c=>
+            ["Blocked","Unknown"].includes(c.status) || (!c.reasons?.length && (c.status==="Pass" ||
+              c.status==="NotApplicable" && ["Recovery","AffectedChains"].includes(c.dimension)))) &&
+          JSON.stringify(v.nodes)===JSON.stringify(data.batchNodes) && v.rejoined===(!failed.length && !v.reasons?.length) &&
+          (!v.rejoined || ["Snapshot","Topology","ManagementPath","MetadataPath","DataPath","ObservabilityPath","Traffic","AffectedChains","Recovery"].every(d=>checks.some(c=>c.dimension===d)));
+        if(!valid) {details.append(badge("复核响应与计划不一致","bad"));return;}
+        const verdict=badge(v.rejoined?"满足":"未满足",v.rejoined?"good":"bad");
+        verdict.id="rejoin-result";
+        verdict.dataset.until=String(Date.parse(v.validUntil));
+        const reasons=[...(v.reasons||[]),...failed.flatMap(c=>c.reasons?.length?c.reasons:[c.dimension])];
+        details.append(el("div","row",el("h3","","当前恢复条件"),verdict),
+          facts({"核验节点":v.nodes.join(", "),"原快照":v.beforeHash,"新快照":v.afterHash,"有效期":timestamp(v.validUntil),"原因":reasons.join(" · ")||"—"}),
+          table(["检查项","结论","依据"],checks.map(c=>[c.dimension,state(c.status),c.reasons?.join(" · ")||"—"])));
+        updateAge();
       });
     };
   }

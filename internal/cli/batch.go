@@ -2,7 +2,7 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
+
 	"errors"
 	"fmt"
 	"io"
@@ -98,9 +98,9 @@ func batchCommand() *cobra.Command {
 }
 
 func reviewRejoinCommand() *cobra.Command {
-	var server, token, uid, hash string
+	var server, token, uid, hash, archive, change string
 	cmd := &cobra.Command{Use: "review-rejoin <name>", Short: "Check the latest evidence for a previously approved batch", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		if len(validation.IsDNS1123Subdomain(args[0])) != 0 || !artifact.ValidHash(hash) || uid == "" || len(uid) > 128 {
+		if (archive == "" && change != "") || (archive != "" && !labelValid(change)) || len(validation.IsDNS1123Subdomain(args[0])) != 0 || !artifact.ValidHash(hash) || uid == "" || len(uid) > 128 {
 			return exit(2, fmt.Errorf("invalid plan identity"))
 		}
 		q := url.Values{"uid": {uid}, "hash": {hash}}
@@ -113,9 +113,26 @@ func reviewRejoinCommand() *cobra.Command {
 		if err != nil {
 			return exit(5, err)
 		}
-		var v maintenance.Verification
-		if resp.StatusCode != 200 || len(data) > 1<<20 || json.Unmarshal(data, &v) != nil || v.PlanUID != uid || v.AnalysisHash != hash || !artifact.ValidHash(v.After) || !artifact.ValidHash(v.Before) || !artifact.ValidHash(v.PolicyHash) || len(v.Nodes) == 0 || !time.Now().Before(v.ValidUntil) {
-			return exit(4, fmt.Errorf("approved batch or fresh observation unavailable (HTTP %d)", resp.StatusCode))
+		var response struct {
+			maintenance.Verification
+			Verdict *bool `json:"rejoined"`
+		}
+		checked := time.Now().UTC()
+		issues, decodeErr := strict.UnmarshalStrict(data, &response, strict.DisallowDuplicateFields)
+		v := response.Verification
+		if response.Verdict != nil {
+			v.Rejoined = *response.Verdict
+		}
+		if resp.StatusCode != 200 || len(data) > 1<<20 || response.Verdict == nil || decodeErr != nil || len(issues) > 0 || v.PlanUID != uid || v.AnalysisHash != hash || !validReview(v, checked) {
+			return exit(4, fmt.Errorf("approved batch or fresh, consistent observation unavailable (HTTP %d)", resp.StatusCode))
+		}
+		if archive != "" {
+			if err := storeReview(archive, rejoinRecord{"3fsrf-rejoin/v1", args[0], change, checked, v}); err != nil {
+				return exit(5, fmt.Errorf("archive rejoin: %w", err))
+			}
+		}
+		if !time.Now().Before(v.ValidUntil) {
+			return exit(4, fmt.Errorf("rejoin expired during review"))
 		}
 		if err := printJSON(cmd, v); err != nil {
 			return err
@@ -126,6 +143,9 @@ func reviewRejoinCommand() *cobra.Command {
 		return nil
 	}}
 	f := cmd.Flags()
+	f.StringVar(&archive, "archive", "", "new private file to preserve the review")
+	f.StringVar(&change, "change-ref", "", "external ticket reference, without sensitive data")
+	cmd.MarkFlagsRequiredTogether("archive", "change-ref")
 	f.StringVar(&server, "server", "", "controller endpoint")
 	f.StringVar(&token, "token-file", "", "protected API token file")
 	f.StringVar(&uid, "uid", "", "approved plan UID")

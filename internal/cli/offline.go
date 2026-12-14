@@ -259,7 +259,7 @@ func planCommand() *cobra.Command {
 	optimize.Flags().IntVar(&maxEvaluations, "max-evaluations", 1000, "maximum deterministic candidate evaluations")
 	_ = optimize.MarkFlagRequired("input")
 	_ = optimize.MarkFlagRequired("chain")
-	command.AddCommand(simulate, replay, optimize, maintenanceCommand(false), maintenanceCommand(true), batchCommand(), reviewRejoinCommand(), onlinePlanGet(), onlinePlanApprove())
+	command.AddCommand(simulate, replay, optimize, maintenanceCommand(false), maintenanceCommand(true), batchCommand(), reviewRejoinCommand(), inspectRejoinCommand(), onlinePlanGet(), onlinePlanApprove())
 	for _, verb := range []string{"inspect", "export", "diff", "explain"} {
 		command.AddCommand(onlinePlanReview(verb))
 	}

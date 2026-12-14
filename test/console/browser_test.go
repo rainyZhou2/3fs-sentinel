@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/3fsrf/3fs-reliability-fabric/internal/httpserver"
+	"github.com/3fsrf/3fs-reliability-fabric/internal/maintenance"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/model"
 	"github.com/3fsrf/3fs-reliability-fabric/pkg/artifact"
 )
@@ -63,7 +64,13 @@ func TestBrowser(t *testing.T) {
 		PlanPage: func(ctx context.Context, limit int64, cursor string) (any, error) {
 			return map[string]any{"namespace": "lab", "items": []map[string]string{{"name": "plan-01", "clusterRef": "east", "phase": "Pending", "actionType": "FailNode", "snapshotHash": m.ContentHash}}}, ctx.Err()
 		},
+		Rejoin: func(ctx context.Context, name, uid, hash string) (any, error) {
+			return maintenance.Verification{PlanUID: uid, AnalysisHash: hash, Before: m.ContentHash, PolicyHash: "sha256:" + strings.Repeat("a", 64), After: "sha256:" + strings.Repeat("b", 64), Nodes: []string{"node-00"}, ValidUntil: time.Now().Add(time.Minute), Checks: []model.FeasibilityCheck{{Dimension: "DataPath", Status: "Blocked", Reasons: []string{"DataPath degraded"}}}}, nil
+		},
 		PlanSummary: func(ctx context.Context, name string) (any, error) {
+			if name == "plan-02" {
+				return map[string]any{"phase": "Approved", "approval": map[string]bool{"approvedByHuman": true}, "binding": map[string]string{"planUID": "uid"}, "analysisArtifactHash": "sha256:" + strings.Repeat("c", 64), "batchNodes": []string{"node-00"}}, nil
+			}
 			return map[string]string{"phase": "Simulated", "analysisArtifactHash": "<svg onload=alert(1)>"}, ctx.Err()
 		}}
 	server := httptest.NewTLSServer(httpserver.New(cfg).Handler())
