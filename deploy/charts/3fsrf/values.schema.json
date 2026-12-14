@@ -62,6 +62,18 @@
           "pattern": "^$|^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
           "maxLength": 253
         },
+        "viewerTokenSecret": {
+          "type": "string",
+          "pattern": "^$|^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+          "maxLength": 253
+        },
+        "summaryTokenSecret": {
+          "type": "string",
+          "pattern": "^$|^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+          "maxLength": 253
+        },
+        "enableConsole": {"type": "boolean"},
+        "readCluster": {"type": "string", "maxLength": 128, "pattern": "^$|^[a-zA-Z0-9][a-zA-Z0-9._-]*$"},
         "enableExport": {
           "type": "boolean"
         }

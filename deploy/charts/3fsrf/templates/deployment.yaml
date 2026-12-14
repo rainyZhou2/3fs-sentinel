@@ -59,6 +59,16 @@ spec:
             - --http-tls-cert=/credentials/api/tls.crt
             - --http-tls-key=/credentials/api/tls.key
             - --enable-export={{ .Values.api.enableExport }}
+            - --enable-console={{ .Values.api.enableConsole }}
+            {{- with .Values.api.readCluster }}
+            - --read-cluster={{ . }}
+            {{- end }}
+            {{- if .Values.api.viewerTokenSecret }}
+            - --viewer-token-file=/credentials/api/viewer
+            {{- end }}
+            {{- if .Values.api.summaryTokenSecret }}
+            - --summary-token-file=/credentials/api/summary
+            {{- end }}
             - --retention={{ .Values.retention }}
             {{- with .Values.fdbcli }}
             - {{ printf "--fdbcli=%s" . | quote }}
@@ -116,6 +126,14 @@ spec:
                   name: {{ .Values.api.tokenSecret | quote }}
                   items:
                     - {key: token, path: token}
+              {{- range $role, $name := dict "viewer" .Values.api.viewerTokenSecret "summary" .Values.api.summaryTokenSecret }}
+              {{- if $name }}
+              - secret:
+                  name: {{ $name | quote }}
+                  items:
+                    - {key: token, path: {{ $role }}}
+              {{- end }}
+              {{- end }}
               - secret:
                   name: {{ .Values.api.tlsSecret | quote }}
                   items:

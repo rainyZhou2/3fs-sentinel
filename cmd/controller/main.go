@@ -39,6 +39,10 @@ func run() error {
 	tokenFile := flag.String("api-token-file", "", "API token file")
 	cert := flag.String("http-tls-cert", "", "HTTPS certificate")
 	key := flag.String("http-tls-key", "", "HTTPS private key")
+	console := flag.Bool("enable-console", false, "allow authenticated console queries without artifact export")
+	viewerFile := flag.String("viewer-token-file", "", "protected cluster detail token")
+	summaryFile := flag.String("summary-token-file", "", "protected cluster overview token")
+	readCluster := flag.String("read-cluster", "", "scope for restricted tokens")
 	export := flag.Bool("enable-export", false, "allow authenticated snapshot and plan analysis export")
 	certDir := flag.String("webhook-cert-dir", "/tmp/k8s-webhook-server/serving-certs", "admission serving certificates")
 	ca := flag.String("webhook-client-ca", "", "API server client CA filename within certificate directory")
@@ -53,8 +57,8 @@ func run() error {
 		return err
 	}
 	host, _, err := net.SplitHostPort(*addr)
-	if err != nil || (*cert == "") != (*key == "") || *cert == "" && (!net.ParseIP(host).IsLoopback() || *export) {
-		return fmt.Errorf("remote API and export require HTTPS")
+	if err != nil || (*cert == "") != (*key == "") || *cert == "" && (!net.ParseIP(host).IsLoopback() || *export || *console) {
+		return fmt.Errorf("remote API, console and export require HTTPS")
 	}
 	var approvalKey []byte
 	if *proof != "" || *ca != "" {
@@ -68,6 +72,10 @@ func run() error {
 		if [32]byte(approvalKey) == [32]byte(token) {
 			return fmt.Errorf("approval and API credentials must be independent")
 		}
+	}
+	access, err := consoleAccess(*console, *export, *readCluster, *viewerFile, *summaryFile, token, approvalKey)
+	if err != nil {
+		return err
 	}
 	scheme, err := controllerScheme()
 	if err != nil {
@@ -111,7 +119,7 @@ func run() error {
 	if approvalKey != nil {
 		m.GetWebhookServer().Register("/mutate-storage-maintenance-plan", &admission.Webhook{Handler: plans.MaintenancePlanAdmission()})
 	}
-	if err := registerAPI(ctx, m, store, plans, metrics, *ns, *addr, *cert, *key, token, *export); err != nil {
+	if err := registerAPI(ctx, m, store, plans, metrics, *ns, *addr, *cert, *key, access); err != nil {
 		return err
 	}
 	if *ttl > 0 {

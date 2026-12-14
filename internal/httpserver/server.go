@@ -42,24 +42,33 @@ type CaptureStatus struct {
 	ConfigVersion         string        `json:"configVersion"`
 }
 type Config struct {
-	Store          artifact.Store
-	Registry       prometheus.Gatherer
-	TokenHash      [32]byte
-	ExportEnabled  bool
-	Ready          func() bool
-	Leader         func() bool
-	LatestSnapshot func(context.Context, string) (CaptureStatus, error)
-	Rejoin         func(ctx context.Context, name, uid, hash string) (any, error)
-	PlanSummary    func(context.Context, string) (any, error)
-	Namespace      string
-	PlanAnalysis   func(ctx context.Context, name, uid, hash string) (artifact.Manifest, error)
+	Store            artifact.Store
+	Registry         prometheus.Gatherer
+	TokenHash        [32]byte
+	ExportEnabled    bool
+	ConsoleEnabled   bool
+	ViewerTokenHash  [32]byte
+	SummaryTokenHash [32]byte
+	ReadCluster      string
+	Ready            func() bool
+	Leader           func() bool
+	LatestSnapshot   func(context.Context, string) (CaptureStatus, error)
+	Rejoin           func(ctx context.Context, name, uid, hash string) (any, error)
+	PlanPage         func(context.Context, int64, string) (any, error)
+	PlanSummary      func(context.Context, string) (any, error)
+	Namespace        string
+	PlanAnalysis     func(ctx context.Context, name, uid, hash string) (artifact.Manifest, error)
 }
 type Server struct {
-	config  Config
-	workers chan struct{}
+	config                        Config
+	workers                       chan struct{}
+	exports, simulations, loading chan struct{}
+	index                         *queryIndex
 }
 
-func New(config Config) *Server { return &Server{config: config, workers: make(chan struct{}, 2)} }
+func New(config Config) *Server {
+	return &Server{config: config, workers: make(chan struct{}, 2), exports: make(chan struct{}, 1), simulations: make(chan struct{}, 1), loading: make(chan struct{}, 1)}
+}
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
@@ -77,14 +86,47 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /snapshot/summary", s.authenticated(http.HandlerFunc(s.summary)))
 	mux.Handle("GET /api/v1/plans/{name}/rejoin", s.authenticated(http.HandlerFunc(s.reviewRejoin)))
 	mux.Handle("GET /plans/{name}", s.authenticated(http.HandlerFunc(s.plan)))
-	if s.config.ExportEnabled {
+	if s.config.ExportEnabled || s.config.ConsoleEnabled {
 		s.registerConsole(mux)
-		mux.Handle("GET /plans/{name}/analysis/export", s.authenticated(http.HandlerFunc(s.analysisExport)))
-		mux.Handle("GET /snapshot/export", s.authenticated(http.HandlerFunc(s.export)))
+		mux.Handle("GET /api/v1/plans", s.authenticated(http.HandlerFunc(s.plans)))
+	}
+	if s.config.ExportEnabled {
+		mux.Handle("GET /plans/{name}/analysis/export", s.authorize("export", http.HandlerFunc(s.analysisExport)))
+		mux.Handle("GET /snapshot/export", s.authorize("export", http.HandlerFunc(s.export)))
 	}
 	return http.MaxBytesHandler(mux, 1<<20)
 }
 func (s *Server) authenticated(next http.Handler) http.Handler {
+	return s.authorize("operator", next)
+}
+
+func (s *Server) access(hash [32]byte, route string, r *http.Request) string {
+	operator := subtle.ConstantTimeCompare(hash[:], s.config.TokenHash[:])
+	viewer := subtle.ConstantTimeCompare(hash[:], s.config.ViewerTokenHash[:])
+	summary := subtle.ConstantTimeCompare(hash[:], s.config.SummaryTokenHash[:])
+	if operator+viewer+summary != 1 {
+		return ""
+	}
+	if operator == 1 {
+		return "operator"
+	}
+	if route == "operator" || route == "export" || s.config.ReadCluster == "" {
+		return ""
+	}
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(values["cluster"]) != 1 || values.Get("cluster") != s.config.ReadCluster {
+		return ""
+	}
+	if summary == 1 && route == "overview" {
+		return "summary"
+	}
+	if viewer == 1 {
+		return "viewer"
+	}
+	return ""
+}
+
+func (s *Server) authorize(route string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -94,19 +136,31 @@ func (s *Server) authenticated(next http.Handler) http.Handler {
 			return
 		}
 		hash := sha256.Sum256([]byte(token))
-		if subtle.ConstantTimeCompare(hash[:], s.config.TokenHash[:]) != 1 {
+		role := s.access(hash, route, r)
+		if role == "" {
+			slog.Warn("API access denied", "route", r.Pattern)
 			writeJSON(w, 403, map[string]string{"error": "forbidden"})
 			return
 		}
+		pool := s.workers
+		switch route {
+		case "simulate", "trends":
+			pool = s.simulations
+		case "export":
+			pool = s.exports
+		}
+		w.Header().Set("X-3fsrf-Access", role)
 		select {
-		case s.workers <- struct{}{}:
-			defer func() { <-s.workers }()
+		case pool <- struct{}{}:
+			defer func() { <-pool }()
 		default:
 			writeJSON(w, 429, map[string]string{"error": "busy"})
 			return
 		}
 		w.Header().Set("X-3fsrf-Leader", strconv.FormatBool(s.config.Leader != nil && s.config.Leader()))
+		started := time.Now()
 		next.ServeHTTP(w, r)
+		slog.Info("API access", "role", role, "route", r.Pattern, "duration", time.Since(started))
 	})
 }
 func (s *Server) resolve(r *http.Request) (string, error) {
@@ -296,4 +350,28 @@ func (s *Server) reviewRejoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, v)
+}
+
+func (s *Server) plans(w http.ResponseWriter, r *http.Request) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	limit := int64(25)
+	if err == nil && q.Has("limit") {
+		limit, err = strconv.ParseInt(q.Get("limit"), 10, 32)
+	}
+	if err != nil || len(r.URL.RawQuery) > 4096 || limit < 1 || limit > 100 || len(q["limit"]) > 1 || len(q["continue"]) > 1 || q.Has("continue") && q.Get("continue") == "" || len(q) != len(q["limit"])+len(q["continue"]) {
+		writeJSON(w, 400, map[string]string{"error": "invalid_query"})
+		return
+	}
+	if s.config.PlanPage == nil {
+		writeJSON(w, 503, map[string]string{"error": "plan_list_unavailable"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	data, err := s.config.PlanPage(ctx, limit, q.Get("continue"))
+	if err != nil || ctx.Err() != nil {
+		writeJSON(w, 503, map[string]string{"error": "plan_list_unavailable"})
+		return
+	}
+	writeJSON(w, 200, data)
 }

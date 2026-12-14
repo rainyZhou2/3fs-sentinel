@@ -59,6 +59,9 @@ func TestBrowser(t *testing.T) {
 		LatestSnapshot: func(ctx context.Context, id string) (httpserver.CaptureStatus, error) {
 			return httpserver.CaptureStatus{Hash: m.ContentHash, Complete: true, ConfigVersion: m.ConfigVersion}, ctx.Err()
 		},
+		PlanPage: func(ctx context.Context, limit int64, cursor string) (any, error) {
+			return map[string]any{"namespace": "lab", "items": []map[string]string{{"name": "plan-01", "clusterRef": "east", "phase": "Pending", "actionType": "FailNode", "snapshotHash": m.ContentHash}}}, ctx.Err()
+		},
 		PlanSummary: func(ctx context.Context, name string) (any, error) {
 			return map[string]string{"phase": "Simulated", "analysisArtifactHash": "<svg onload=alert(1)>"}, ctx.Err()
 		}}

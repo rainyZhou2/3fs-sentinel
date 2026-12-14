@@ -113,13 +113,13 @@ async function load(route,params,render,connecting=false) {
   const controller=new AbortController();
   request=controller;
   const timeout=setTimeout(()=>controller.abort("timeout"),35000);
-  const isPlan=route==="plans"||route==="rejoin";
+  const isPlan=route==="planList"||route==="plans"||route==="rejoin";
   const args=new URLSearchParams({cluster,...params});
   if (!isPlan && route!=="overview" && meta) {
     args.set("hash",meta.snapshotHash);
     args.set("policyHash",meta.policyHash);
   }
-  const path=route==="rejoin" ? "../api/v1/plans/"+encodeURIComponent(params.name)+"/rejoin?"+new URLSearchParams({uid:params.uid,hash:params.hash}) : isPlan ? "../plans/"+encodeURIComponent(params.name) : "../api/v1/"+route+"?"+args;
+  const path=route==="planList"?"../api/v1/plans?"+new URLSearchParams(params):route==="rejoin" ? "../api/v1/plans/"+encodeURIComponent(params.name)+"/rejoin?"+new URLSearchParams({uid:params.uid,hash:params.hash}) : isPlan ? "../plans/"+encodeURIComponent(params.name) : "../api/v1/"+route+"?"+args;
   const output=connecting ? $("login-error") : $("error");
   output.textContent="";
   const pending=el("div","empty","正在查询…");
@@ -181,6 +181,9 @@ $("refresh-button").onclick=()=>{
 };
 
 function show(key,params={}) {
+  const summary=meta?.access==="summary", restricted=summary||meta?.access==="viewer";
+  for (const b of document.querySelectorAll("nav [data-page]")) b.hidden=(restricted&&b.dataset.page==="plans")||(summary&&b.dataset.page!=="overview");
+  if ((key==="plans"&&restricted)||(summary&&key!=="overview")) return;
   request?.abort();
   request=null;
   for (const button of document.querySelectorAll("nav button")) {
@@ -191,7 +194,11 @@ function show(key,params={}) {
   $("error").replaceChildren();
   content.replaceChildren();
   window.scrollTo(0,0);
-  if (key==="overview") return dashboard(overview);
+  if (key==="overview") {
+    dashboard(overview);
+    if (summary) for (const b of content.querySelectorAll("button")) b.disabled=true;
+    return;
+  }
   if (key==="plans"||key==="simulate") return tool(key,params);
   filters(key,params);
   load(key,params,data=>content.append(list(key,data,offset=>show(key,{...params,offset}))));
@@ -403,6 +410,17 @@ function tool(key,params) {
     });
   }
   form.onsubmit=event=>{event.preventDefault();run(0);};
+  if (!sim) {
+    const panel=el("section","panel stack");
+    const browse=cursor=>load("planList",cursor?{continue:cursor}:{},data=>{
+      panel.replaceChildren(el("h2","","命名空间 · "+data.namespace),table(["名称","集群引用","动作","阶段","基线"],data.items.map(p=>[
+        button(p.name,()=>{input.value=p.name;run(0);}),p.clusterRef,p.actionType,state(p.phase),p.snapshotHash===meta.snapshotHash?"当前":"其他版本"
+      ])));
+      if (data.continue) panel.append(button("下一页",()=>browse(data.continue)));
+    });
+    form.append(button("浏览计划",()=>browse("")));
+    content.append(panel);
+  }
 }
 function simulation(result,data,run) {
   const stages=data.maintenance?.stages||[];
@@ -425,6 +443,13 @@ function plan(result,data,name) {
       "模型可行":verified(data.feasibleByModel),"人工审批":verified(data.approval?.approvedByHuman),
       "管理端接受":verified(data.acceptedByMgmtd),"集群已观察":verified(data.observedInCluster),
       "性能验证":verified(data.performanceValidated),"分析 SHA-256":data.analysisArtifactHash})));
+  if (data.snapshot) {
+    result.append(el("section","panel stack",el("h2","","输入与证据时间"),
+      facts({"集群引用":data.clusterRef,"动作":data.actionType,"基线":data.snapshot.hash===meta.snapshotHash?"与当前一致":"与当前不同",
+        "策略":data.binding?.policyHash ? (data.binding.policyHash===meta.policyHash?"与当前一致":"与当前不同"):"未知",
+        "观测":timestamp(data.snapshot.observedAt),"建议截止":data.validUntilUnix?timestamp(new Date(data.validUntilUnix*1000)):"未知",
+        "批准":data.approval?.approvedAt?timestamp(data.approval.approvedAt):"未批准","基线 SHA-256":data.snapshot.hash})));
+  }
   if (data.approval?.approvedByHuman && data.binding?.planUID && data.analysisArtifactHash && data.batchNodes?.length) {
     const check=el("button","primary","复核批准批次的恢复状态");
     const details=el("div","stack");
@@ -437,6 +462,6 @@ function plan(result,data,name) {
     };
   }
   if (data.risks?.length) result.append(el("div","panel list",table(["级别","风险","说明"],data.risks.map(r=>[r.severity,r.reason,r.summary]))));
-  if (data.conditions?.length) result.append(el("div","panel list",table(["条件","状态","原因"],data.conditions.map(c=>[c.type,c.status,c.reason]))));
+  if (data.conditions?.length) result.append(el("div","panel list",table(["条件","状态","原因","最近变化"],data.conditions.map(c=>[c.type,c.status,c.reason,timestamp(c.lastTransitionTime)]))));
 }
 navigation();

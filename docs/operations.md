@@ -8,7 +8,7 @@
 - 发布前分别执行[跨节点共享卷验收](../test/ha/README.md)、[规模与长稳检查](../test/scale/README.md)及[扫描、签名与验签](../test/packaging/README.md)。
 
 - [Linux 采集器](../deploy/collector/README.md) 与 [分片采集](../test/evidence/README.md) 分别负责设备与指标。启用前确认管理面允许额外的双轮读取。磁盘索引已纳入拓扑指纹，旧指纹不能跨版本比较。
-- [控制台和查询 API](../test/console/README.md) 共用 `api.enableExport`，开启后需审查整个命名空间的令牌持有人及导出权限。控制台读取当前策略，历史快照的分析结果应按原策略重放。[维护建议](../test/maintenance/README.md)不签发指令，审批不代表执行。
+- [控制台和查询 API](../test/console/README.md) 可用 `api.enableConsole` 独立开启。启用 `api.enableExport` 后需审查整个命名空间的令牌持有人及导出权限。控制台读取当前策略，历史快照的分析结果应按原策略重放。[维护建议](../test/maintenance/README.md)不签发指令，审批不代表执行。
 
 ## 管理网络
 

@@ -36,3 +36,11 @@ for marker in '--enable-export' '/usr/bin/fdbcli' 'lab-evidence' 'lab-telemetry'
   printf '%s\n' "$lab" | grep -Fq -- "$marker"
 done
 if printf '%s\n' "$lab" | grep -Eq 'kind: MutatingWebhookConfiguration|--approval-key-file'; then exit 1; fi
+scoped=$(render --set api.enableConsole=true --set api.readCluster=east --set api.viewerTokenSecret=details --set api.summaryTokenSecret=overview)
+for marker in '--enable-console=true' '--enable-export=false' '--read-cluster=east' '--viewer-token-file=/credentials/api/viewer' '--summary-token-file=/credentials/api/summary' 'path: summary' 'path: viewer'; do
+  printf '%s\n' "$scoped" | grep -Fq -- "$marker"
+done
+reject --set api.enableConsole=true --set api.viewerTokenSecret=details
+reject --set api.readCluster=east --set api.summaryTokenSecret=overview
+reject --set api.enableConsole=true --set api.readCluster=east --set api.viewerTokenSecret=api-token
+reject --set api.enableConsole=true --set api.readCluster=east --set api.summaryTokenSecret=details --set 'rbac.secretNames[0]=details'

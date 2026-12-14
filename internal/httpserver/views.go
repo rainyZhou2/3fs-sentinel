@@ -26,11 +26,21 @@ type page struct {
 // expand graph relationships for rows in this page.
 func paginate[T any](ctx context.Context, q selection, rows []T, match func(T) bool, display func(T) any) (page, error) {
 	p := page{Items: make([]any, 0, q.limit), Offset: q.offset, Limit: q.limit}
+	if match == nil {
+		p.Total = len(rows)
+		for i := min(p.Offset, len(rows)); i < len(rows) && len(p.Items) < p.Limit; i++ {
+			if ctx.Err() != nil {
+				return page{}, ctx.Err()
+			}
+			p.Items = append(p.Items, display(rows[i]))
+		}
+		return p, nil
+	}
 	for i, row := range rows {
 		if i%1024 == 0 && ctx.Err() != nil {
 			return page{}, ctx.Err()
 		}
-		if match != nil && !match(row) {
+		if !match(row) {
 			continue
 		}
 		if p.Total >= p.Offset && len(p.Items) < p.Limit {
@@ -66,10 +76,7 @@ func (v view) result(ctx context.Context, route string) (any, error) {
 			return map[string]any{"id": t.ID, "version": t.Version, "chains": len(t.ChainIDs), "complete": t.Quality.Complete}
 		})
 	}
-	g, err := graph.Build(s)
-	if err != nil {
-		return nil, err
-	}
+	g := v.index.graph
 	switch route {
 	case "overview", "risks":
 		risks, err := (chainrisk.Analyzer{}).Analyze(ctx, g, v.policy)
@@ -93,7 +100,7 @@ func (v view) result(ctx context.Context, route string) (any, error) {
 		if q.Has("target") {
 			ids = g.ChainsForTarget(q.Get("target"))
 		}
-		return paginate(ctx, q, s.Chains, func(c model.Chain) bool {
+		match := func(c model.Chain) bool {
 			if !q.matches(c.ID) {
 				return false
 			}
@@ -103,7 +110,11 @@ func (v view) result(ctx context.Context, route string) (any, error) {
 				}
 			}
 			return !q.Has("table") || slices.Contains(g.TablesForChain(c.ID), q.Get("table"))
-		}, func(c model.Chain) any {
+		}
+		if !q.Has("target") && !q.Has("table") && !q.Has("id") && !q.Has("q") {
+			match = nil
+		}
+		return paginate(ctx, q, s.Chains, match, func(c model.Chain) any {
 			states := make([]model.ServingState, len(c.OrderedTargetIDs))
 			for i, id := range c.OrderedTargetIDs {
 				target, _ := g.Target(id)
@@ -208,7 +219,7 @@ func (v view) recoveries(ctx context.Context, g *graph.Graph) (any, error) {
 
 func (v view) simulate(ctx context.Context) (any, error) {
 	action := v.action()
-	result, err := (simulator.Simulator{}).Simulate(ctx, v.snapshot, model.SimulationInput{
+	result, err := v.index.project(ctx, model.SimulationInput{
 		SnapshotHash: v.hash, ChainConfigVersion: v.snapshot.ConfigVersion, PolicyHash: v.policyHash,
 		Policy: v.policy, SimulatorVersion: simulator.Version, Actions: []model.Action{action},
 	})

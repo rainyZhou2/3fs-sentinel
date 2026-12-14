@@ -37,7 +37,7 @@ func (s *Server) registerConsole(mux *http.ServeMux) {
 		"overview": nil, "nodes": nil, "targets": {"state", "node", "id"}, "chains": {"target", "table", "id"}, "tables": nil,
 		"risks": {"severity", "chain", "reason"}, "recoveries": nil, "simulate": {"action", "id", "secondary"},
 	} {
-		mux.Handle("GET /api/v1/"+route, s.authenticated(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mux.Handle("GET /api/v1/"+route, s.authorize(route, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			s.query(w, r, route, filters)
 		})))
 	}
@@ -123,6 +123,8 @@ func (q selection) action() model.Action {
 }
 
 type view struct {
+	index            *queryIndex
+	cacheHit         bool
 	snapshot         *model.ClusterSnapshot
 	policy           model.Policy
 	hash, policyHash string
@@ -138,7 +140,7 @@ func policyFor(c CaptureStatus, cluster string) model.Policy {
 
 // Limit the total work before decoding a potentially large shared artifact.
 // GetSnapshot subsequently verifies the address and every section digest.
-func (s *Server) readView(q selection, c CaptureStatus) (view, string) {
+func (s *Server) readView(ctx context.Context, q selection, c CaptureStatus) (view, string) {
 	hash := q.Get("hash")
 	if hash == "" {
 		hash = c.Hash
@@ -161,8 +163,12 @@ func (s *Server) readView(q selection, c CaptureStatus) (view, string) {
 	if bytes > 256<<20 || rows > 1000000 {
 		return view{}, "query_too_large"
 	}
-	snap, _, err := s.config.Store.GetSnapshot(hash, limits)
-	if err != nil || snap.ClusterID != manifest.ClusterID {
+	idx, hit, err := s.indexFor(ctx, path, manifest, limits)
+	if err != nil {
+		return view{}, "snapshot_unavailable"
+	}
+	snap := idx.snapshot
+	if snap.ClusterID != manifest.ClusterID {
 		return view{}, "snapshot_unavailable"
 	}
 	p := policyFor(c, snap.ClusterID)
@@ -173,7 +179,7 @@ func (s *Server) readView(q selection, c CaptureStatus) (view, string) {
 	if c.ObservationPolicyHash != "" && c.ObservationPolicyHash != ph || q.Has("policyHash") && q.Get("policyHash") != ph {
 		return view{}, "policy_changed"
 	}
-	return view{snapshot: snap, selection: q, policy: p, hash: hash, policyHash: ph}, ""
+	return view{index: idx, cacheHit: hit, snapshot: snap, selection: q, policy: p, hash: hash, policyHash: ph}, ""
 }
 
 func (v view) current(c CaptureStatus) bool {
@@ -215,7 +221,7 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request, route string, fil
 		fail(observationStatus(err), "cluster_unavailable")
 		return
 	}
-	v, reason := s.readView(q, latest)
+	v, reason := s.readView(ctx, q, latest)
 	if reason != "" {
 		switch reason {
 		case "query_too_large":
@@ -248,12 +254,13 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request, route string, fil
 	now := time.Now().UTC()
 	age := max(0, int64(now.Sub(snap.ObservedAt)/time.Second))
 	stale := v.stale(now)
+	w.Header().Set("X-3fsrf-Index-Hit", strconv.FormatBool(v.cacheHit))
 	w.Header().Set("X-3fsrf-Age-Seconds", strconv.FormatInt(age, 10))
 	w.Header().Set("X-3fsrf-Stale", strconv.FormatBool(stale))
 	meta := map[string]any{
 		"clusterId": snap.ClusterID, "snapshotHash": v.hash, "policy": v.policy.Name, "policyHash": v.policyHash, "policyMode": v.policy.Mode,
 		"configVersion": snap.ConfigVersion, "observedAt": snap.ObservedAt, "validUntil": planner.ValidUntil(snap, v.policy),
-		"current": v.current(latest), "lastCaptureComplete": latest.Complete, "complete": snap.Quality.Complete,
+		"access": w.Header().Get("X-3fsrf-Access"), "current": v.current(latest), "lastCaptureComplete": latest.Complete, "complete": snap.Quality.Complete,
 		"stale": stale, "ageSeconds": age, "serverTime": now, "chunkLevelVerified": false, "canSimulate": v.canSimulate(latest), "namespace": s.config.Namespace,
 	}
 	body, err := json.Marshal(map[string]any{"meta": meta, "data": data})
@@ -270,5 +277,5 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request, route string, fil
 		slog.Warn("console query", "route", route, "result", "write_failed", "duration", time.Since(started))
 		return
 	}
-	slog.Info("console query", "route", route, "snapshot", v.hash, "result", "ok", "duration", time.Since(started))
+	slog.Info("console query", "route", route, "snapshot", v.hash, "indexHit", v.cacheHit, "access", w.Header().Get("X-3fsrf-Access"), "result", "ok", "duration", time.Since(started))
 }

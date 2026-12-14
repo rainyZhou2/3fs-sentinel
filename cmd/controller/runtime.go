@@ -92,13 +92,47 @@ func planStatus(plan *v1alpha1.StorageMaintenancePlan) any {
 	}
 	return struct {
 		v1alpha1.StorageMaintenancePlanStatus
-		BatchNodes []string `json:"batchNodes,omitempty"`
-		Secondary  string   `json:"secondaryNode,omitempty"`
-		Decision   *bool    `json:"feasibleByModel,omitempty"`
-	}{status, plan.Spec.Action.NodeIDs, plan.Spec.Action.SecondaryNodeID, decision}
+		Name       string                     `json:"name"`
+		ClusterRef string                     `json:"clusterRef"`
+		ActionType string                     `json:"actionType"`
+		Snapshot   v1alpha1.SnapshotReference `json:"snapshot"`
+		BatchNodes []string                   `json:"batchNodes,omitempty"`
+		Secondary  string                     `json:"secondaryNode,omitempty"`
+		Decision   *bool                      `json:"feasibleByModel,omitempty"`
+	}{status, plan.Name, plan.Spec.ClusterRef, plan.Spec.Action.Type, plan.Spec.Snapshot, plan.Spec.Action.NodeIDs, plan.Spec.Action.SecondaryNodeID, decision}
 }
 
-func registerAPI(ctx context.Context, m ctrl.Manager, store artifact.Store, reconciler *controller.MaintenancePlanReconciler, metrics *observability.Metrics, namespace, address, cert, key string, token []byte, export bool) error {
+func consoleAccess(enabled, export bool, cluster, viewer, summary string, token, approval []byte) (httpserver.Config, error) {
+	cfg := httpserver.Config{TokenHash: sha256.Sum256(token), ConsoleEnabled: enabled, ExportEnabled: export, ReadCluster: cluster}
+	restricted := viewer != "" || summary != ""
+	if restricted != (cluster != "") || restricted && (!enabled && !export || strings.TrimSpace(cluster) != cluster || len(cluster) > 128 || strings.ContainsAny(cluster, "\r\n\t")) {
+		return httpserver.Config{}, fmt.Errorf("restricted credentials require an enabled console and a cluster")
+	}
+	seen := map[[32]byte]bool{[32]byte(token): true}
+	if len(approval) >= 32 {
+		seen[[32]byte(approval)] = true
+	}
+	for _, item := range []struct {
+		path string
+		dest *[32]byte
+	}{{viewer, &cfg.ViewerTokenHash}, {summary, &cfg.SummaryTokenHash}} {
+		if item.path == "" {
+			continue
+		}
+		raw, err := readCredential(item.path, true)
+		if err != nil {
+			return httpserver.Config{}, err
+		}
+		if seen[[32]byte(raw)] {
+			return httpserver.Config{}, fmt.Errorf("controller credentials must be independent")
+		}
+		seen[[32]byte(raw)] = true
+		*item.dest = sha256.Sum256(raw)
+	}
+	return cfg, nil
+}
+
+func registerAPI(ctx context.Context, m ctrl.Manager, store artifact.Store, reconciler *controller.MaintenancePlanReconciler, metrics *observability.Metrics, namespace, address, cert, key string, config httpserver.Config) error {
 	const idIndex = "spec.clusterID"
 	if err := m.GetFieldIndexer().IndexField(ctx, &v1alpha1.StorageCluster{}, idIndex, func(o client.Object) []string { return []string{o.(*v1alpha1.StorageCluster).Spec.ClusterID} }); err != nil {
 		return err
@@ -145,7 +179,8 @@ func registerAPI(ctx context.Context, m ctrl.Manager, store artifact.Store, reco
 			return false
 		}
 	}
-	config := httpserver.Config{Store: store, Registry: metrics.Registry, TokenHash: sha256.Sum256(token), ExportEnabled: export, Leader: leader, Ready: func() bool { return clusters.HasSynced() && plans.HasSynced() && policies.HasSynced() }}
+	config.Store, config.Registry, config.Leader = store, metrics.Registry, leader
+	config.Ready = func() bool { return clusters.HasSynced() && plans.HasSynced() && policies.HasSynced() }
 	config.LatestSnapshot = func(ctx context.Context, id string) (httpserver.CaptureStatus, error) {
 		var list v1alpha1.StorageClusterList
 		opts := []client.ListOption{client.InNamespace(namespace), client.Limit(2)}
@@ -174,6 +209,18 @@ func registerAPI(ctx context.Context, m ctrl.Manager, store artifact.Store, reco
 	}
 	config.Rejoin = func(ctx context.Context, name, uid, hash string) (any, error) {
 		return reconciler.ReviewRejoin(ctx, client.ObjectKey{Namespace: namespace, Name: name}, uid, hash)
+	}
+	config.PlanPage = func(ctx context.Context, limit int64, cursor string) (any, error) {
+		var list v1alpha1.StorageMaintenancePlanList
+		if err := m.GetAPIReader().List(ctx, &list, client.InNamespace(namespace), client.Limit(limit), client.Continue(cursor)); err != nil {
+			return nil, err
+		}
+		items := make([]any, 0, len(list.Items))
+		for i := range list.Items {
+			p := &list.Items[i]
+			items = append(items, map[string]any{"name": p.Name, "uid": p.UID, "clusterRef": p.Spec.ClusterRef, "snapshotHash": p.Spec.Snapshot.Hash, "phase": p.Status.Phase, "actionType": p.Spec.Action.Type, "analysisHash": p.Status.AnalysisArtifactHash})
+		}
+		return map[string]any{"items": items, "continue": list.Continue, "resourceVersion": list.ResourceVersion, "namespace": namespace}, nil
 	}
 	config.PlanSummary = func(ctx context.Context, name string) (any, error) {
 		var p v1alpha1.StorageMaintenancePlan

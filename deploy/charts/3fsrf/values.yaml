@@ -10,6 +10,10 @@ api:
   tokenSecret: ""
   tlsSecret: ""
   enableExport: false
+  enableConsole: false
+  readCluster: ""
+  viewerTokenSecret: ""
+  summaryTokenSecret: ""
 webhook:
   tlsSecret: ""
 approval:

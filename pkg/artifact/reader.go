@@ -3,6 +3,7 @@ package artifact
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -290,3 +291,37 @@ func ReadAnalysisWithManifest(dir string, limits Limits) (*model.AnalysisBundle,
 }
 
 func manifestWithoutHash(m Manifest) Manifest { m.ContentHash = ""; return m }
+
+// VerifySections checks the bytes behind an already validated manifest.
+// A hot query must still detect removal, truncation or same-length changes.
+func VerifySections(ctx context.Context, dir string, m Manifest) error {
+	if err := m.Validate(); err != nil {
+		return err
+	}
+	root, err := openDirectory(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	buf := make([]byte, 128<<10)
+	for _, section := range m.Sections {
+		err = readSection(root, section, func(r io.Reader) error {
+			for {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				_, err := r.Read(buf)
+				if err == io.EOF {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+			}
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}

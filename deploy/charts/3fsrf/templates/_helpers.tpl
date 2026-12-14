@@ -14,6 +14,13 @@ app.kubernetes.io/instance: {{ .Release.Name | quote }}
 {{- $token := required "api.tokenSecret is required" .Values.api.tokenSecret -}}
 {{- $tls := required "api.tlsSecret is required" .Values.api.tlsSecret -}}
 {{- $private := list $token $tls -}}
+{{- $api := .Values.api -}}
+{{- if or $api.viewerTokenSecret $api.summaryTokenSecret -}}
+{{- if or (not $api.readCluster) (not (or $api.enableConsole $api.enableExport)) -}}{{ fail "restricted tokens require api.readCluster and an enabled console" }}{{- end -}}
+{{- else if $api.readCluster -}}{{ fail "api.readCluster requires a restricted token" }}{{- end -}}
+{{- range $name := list $api.viewerTokenSecret $api.summaryTokenSecret -}}
+{{- if $name -}}{{- $private = append $private $name -}}{{- end -}}
+{{- end -}}
 {{- if .Values.approval.enabled -}}
 {{- $webhook := required "webhook.tlsSecret is required for approval" .Values.webhook.tlsSecret -}}
 {{- $key := required "approval.keySecret is required for approval" .Values.approval.keySecret -}}
