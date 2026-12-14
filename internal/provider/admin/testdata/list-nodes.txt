@@ -1,0 +1,3 @@
+Id  Type     Status               Hostname  Pid  Tags  LastHeartbeatTime  ConfigVersion  ReleaseVersion
+1   STORAGE  HEARTBEAT_CONNECTED  host1     300  []    N/A                17(UPTODATE)   e23f2af
+2   STORAGE  HEARTBEAT_CONNECTED  host2     300  []    N/A                17(UPTODATE)   e23f2af

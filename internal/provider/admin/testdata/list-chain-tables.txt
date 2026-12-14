@@ -1,0 +1,2 @@
+ChainTableId  ChainTableVersion  ChainCount  ReplicaCount  Desc
+7             3                  1           2             fixture
