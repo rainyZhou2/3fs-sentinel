@@ -10,7 +10,11 @@ make soak
 
 合成模型含 128 个节点，每节点 16 块 SSD，每块 6 个 Target。100,000 条三副本 Chain 轮流选择连续三个节点，在各节点轮转 Target。100 个表承载 5,000 个显式映射的 Checkpoint 记录，1% 标记为 SLO 违约。每个位置赋予 1 B/s 读和写，Target 的读写安全容量各为 10,000 B/s，背景流量为零。仅对节点 0 故障涉及的 Chain 提供分位置流量，其余提供 Target 总量。固定时间和单次采集并发度 1，覆盖本地 Builder、Artifact、Graph、Analyzer、Simulator 和指标导出。此工作负载没有网络采集、真实设备、恢复任务或优化器。
 
-## 2026-12-14 recovery-v3 本地记录
+## 2026-12-14 maintenance-v4 本地记录
+
+Darwin arm64、Go 1.26.12、GOMAXPROCS 10。执行 `make scale`，20 轮共 24.94 秒。构建 P95 为 645.26 ms，单节点模拟 P95 为 324.48 ms，影响 2,344 条链。进程峰值 RSS 为 451,543,040 B，起止各 3 个 Goroutine。结果哈希为 `sha256:8bf65da88ba74889805260f9626d847ec47f54fce8a1370041083455b68d82c0`。该夹具只覆盖部分位置流量，完整位置验证见下文。
+
+## 2026-12-14 recovery-v3 历史记录
 
 Darwin arm64、Go 1.26.12、GOMAXPROCS 10。执行 `make scale`，20 轮共 27.67 秒。构建 P95 为 915.90 ms，单节点模拟 P95 为 345.98 ms，影响 2,344 条链。进程峰值 RSS 为 477,970,432 B，开始和结束时各 3 个 Goroutine。结果哈希为 `sha256:a9aafdaaa1bcaabc2694cc5b15baa69b24bcb240a3b0bea032dea9e151971f34`。本机数据仅用于同口径复测。
 
@@ -50,3 +54,26 @@ go test -timeout 12m ./test/scale -run '^$' -bench '^BenchmarkTableCandidates100
 v2 在基线计分时建立有序负载、重定向流量和相邻副本对索引。未受变化影响的 Target 峰值和没有移除流量的故障路径提供乐观下界，共享恢复对按计数增量精确计算。下界无法胜过当前优选项的候选可排除，其他候选仍须完整模拟。输出满足 `evaluated = prunedByBound + fullySimulated`。不能把提前排除的候选视作已验证可行。
 
 累计分配不代表峰值 RSS。v2 本次搜索低于 30 秒目标，100 个均需完整模拟的负载没有达到该目标的证据。此处未测量候选搜索 P95 或真实迁移流量。
+
+## 全量位置采集
+
+```sh
+go test -count=1 -race ./internal/provider/{clickhouse,factory} ./test/{evidence,scale}
+go test -timeout 5m ./test/scale -run '^$' -bench '^BenchmarkClickHouseFullCoverage$' -benchtime 1x -count=1
+```
+
+独立基准使用前文的 128 节点、12,288 个 Target、100,000 条三副本 Chain 和 5,000 条工作负载。管理面夹具只保留物理 Target 的容量与背景测量，移除全部预制读写流量和位置行。为每个位置生成一个 tag，使用[同一离线分片函数](../evidence/README.md#离线生成配置)打包并校验配置。注入的本地 `database/sql` 驱动按查询中实际绑定的 tag 流式产生 30 分钟的计数器，每分钟各采一次读写，单实例读 1 B/s、写 2 B/s。采集器使用 4 个查询工作协程、2,400 万行总预算、120 秒共享查询超时。
+
+计时包含生成数据、分片、采集、构建快照、写盘与回读、构图和验证。逐位置核对 Chain、Target 和两个方向的速率，并通过 Doctor 共用的 `Graph.PositionCoverage` 核对可用数。位置缺失、查询行数不符、快照不完整或回读哈希不一致均导致基准失败。默认规模与长稳命令仍沿用原来的局部位置夹具。
+
+2026-12-14 在 Darwin arm64、Apple M4、Go 1.26.12、GOMAXPROCS 10 上独立运行第二条命令两次。每次 147 批、18,000,000 行、300,000 / 300,000 个位置可用。两次耗时分别为 6.611 秒和 6.257 秒，进程峰值 RSS 分别为 710,033,408 B 和 688,259,072 B，累计分配分别为 6,163,607,528 B 和 6,163,684,128 B。两个样本不代表 P95，本地驱动没有连接真实 ClickHouse、Kubernetes API 或存储设备，也没有测量服务端扫描、实际网络传输和长期稳定性。
+
+另一次相同数据模型的复测按 `Manifest.Sections` 累加得到 `sectionBytes/op` 为 159,198,079 字节，`sectionRows/op` 为 429,809 行。该夹具满足 [HTTP 查询预检](../../internal/httpserver/query.go) 的 256 MiB 与 1,000,000 行限制。此处只核对清单尺寸，未计文件系统和清单自身开销。更长的标识符、额外的观测窗口及其他证据会影响实际大小。
+
+## 全量证据下的维护重放
+
+```sh
+go test -timeout 5m ./test/scale -run '^$' -bench '^BenchmarkFullMaintenanceReplay$' -benchtime 1x -count=1
+```
+
+沿用全量位置夹具。除采集、落盘、回读和 300,000 个位置校验外，模拟节点 0 的 EvaluateMaintenance，并写入、读回和重放分析包，要求内容摘要相同。2026-12-14 本机上述配置单次用时 7.676 秒。2,344 条链受影响，1,563 条有链头或链尾风险，维护按预期阻断。快照各段合计 159,198,079 字节、429,809 行，分析段 8,753,107 字节。该结果不能外推更长 ID、其他负载分布或真实数据源。基准的峰值 RSS 采样点在采集阶段结束，未计入后续重放。

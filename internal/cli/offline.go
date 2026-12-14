@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -222,27 +223,9 @@ func planCommand() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		expected, err := artifact.ReadAnalysis(analysisDir, artifact.DefaultLimits())
+		_, _, actualHash, err := replayAnalysis(cmd.Context(), snapshot, manifest, analysisDir)
 		if err != nil {
-			return exit(3, err)
-		}
-		if expected.SnapshotHash != manifest.ContentHash || expected.ChainConfigVersion != manifest.ConfigVersion || expected.ClusterID != manifest.ClusterID || !expected.ObservedAt.Equal(snapshot.ObservedAt) || !expected.SnapshotCreatedAt.Equal(snapshot.CreatedAt) {
-			return exit(3, fmt.Errorf("analysis references a different snapshot"))
-		}
-		actual, err := (simulator.Simulator{}).Simulate(cmd.Context(), snapshot, expected.Input)
-		if err != nil {
-			return exit(4, err)
-		}
-		expectedHash, err := model.CanonicalHash(expected)
-		if err != nil {
-			return exit(3, err)
-		}
-		actualHash, err := model.CanonicalHash(actual)
-		if err != nil {
-			return exit(4, err)
-		}
-		if expectedHash != actualHash {
-			return exit(3, fmt.Errorf("replay hash mismatch: expected %s, got %s", expectedHash, actualHash))
+			return err
 		}
 		return printJSON(cmd, map[string]string{"replay": "identical", "hash": actualHash})
 	}}
@@ -276,7 +259,7 @@ func planCommand() *cobra.Command {
 	optimize.Flags().IntVar(&maxEvaluations, "max-evaluations", 1000, "maximum deterministic candidate evaluations")
 	_ = optimize.MarkFlagRequired("input")
 	_ = optimize.MarkFlagRequired("chain")
-	command.AddCommand(simulate, replay, optimize, onlinePlanGet(), onlinePlanApprove())
+	command.AddCommand(simulate, replay, optimize, maintenanceCommand(false), maintenanceCommand(true), onlinePlanGet(), onlinePlanApprove())
 	for _, verb := range []string{"inspect", "export", "diff", "explain"} {
 		command.AddCommand(onlinePlanReview(verb))
 	}
@@ -332,4 +315,30 @@ func hasCritical(findings []model.Finding) bool {
 		}
 	}
 	return false
+}
+
+func replayAnalysis(ctx context.Context, snapshot *model.ClusterSnapshot, manifest artifact.Manifest, analysisDir string) (*model.AnalysisBundle, artifact.Manifest, string, error) {
+	expected, meta, err := artifact.ReadAnalysisWithManifest(analysisDir, artifact.DefaultLimits())
+	if err != nil {
+		return nil, meta, "", exit(3, err)
+	}
+	if expected.SnapshotHash != manifest.ContentHash || expected.ChainConfigVersion != manifest.ConfigVersion || expected.ClusterID != manifest.ClusterID || !expected.ObservedAt.Equal(snapshot.ObservedAt) || !expected.SnapshotCreatedAt.Equal(snapshot.CreatedAt) {
+		return nil, meta, "", exit(3, fmt.Errorf("analysis references a different snapshot"))
+	}
+	actual, err := (simulator.Simulator{}).Simulate(ctx, snapshot, expected.Input)
+	if err != nil {
+		return nil, meta, "", exit(4, err)
+	}
+	expectedHash, err := model.CanonicalHash(expected)
+	if err != nil {
+		return nil, meta, "", exit(3, err)
+	}
+	actualHash, err := model.CanonicalHash(actual)
+	if err != nil {
+		return nil, meta, "", exit(4, err)
+	}
+	if expectedHash != actualHash {
+		return nil, meta, "", exit(3, fmt.Errorf("replay hash mismatch: expected %s, got %s", expectedHash, actualHash))
+	}
+	return expected, meta, actualHash, nil
 }
