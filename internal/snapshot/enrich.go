@@ -1,0 +1,83 @@
+package snapshot
+
+import (
+	"github.com/3fsrf/3fs-reliability-fabric/internal/model"
+	"time"
+)
+
+func conflict(s *model.ClusterSnapshot, source, id, field string) {
+	s.MissingData = append(s.MissingData, model.MissingData{Resource: id, Source: source, Field: field, Reason: "observation does not match authoritative data"})
+}
+
+func enrichTopology(s *model.ClusterSnapshot, f model.Fragment) {
+	nodes := map[string]*model.ServiceNode{}
+	for i := range s.Nodes {
+		n := &s.Nodes[i]
+		nodes[n.ID] = n
+	}
+	for _, n := range f.Nodes {
+		old := nodes[n.ID]
+		if old == nil || old.Rack != "" && old.Rack != n.Rack || old.NetworkDomain != "" && old.NetworkDomain != n.NetworkDomain {
+			conflict(s, f.Source, n.ID, "node")
+			continue
+		}
+		old.Rack, old.NetworkDomain = n.Rack, n.NetworkDomain
+	}
+	targets := map[string]*model.Target{}
+	for i := range s.Targets {
+		t := &s.Targets[i]
+		targets[t.ID] = t
+	}
+	for _, t := range f.Targets {
+		old := targets[t.ID]
+		if old == nil || t.NodeID != "" && old.NodeID != t.NodeID || old.PhysicalDevice != "" && old.PhysicalDevice != t.PhysicalDevice || t.State != "" && old.State != t.State {
+			conflict(s, f.Source, t.ID, "target")
+			continue
+		}
+		old.PhysicalDevice = t.PhysicalDevice
+	}
+}
+
+func mergeMetrics(s *model.ClusterSnapshot, f model.Fragment) {
+	if len(f.Metrics) == 0 {
+		return
+	}
+	type key struct {
+		target, chain string
+		start, end    time.Time
+	}
+	index := map[key]int{}
+	id := func(m model.TargetMetrics) key {
+		return key{m.TargetID, m.ChainID, m.WindowStart.UTC(), m.WindowEnd.UTC()}
+	}
+	for i, m := range s.Metrics {
+		index[id(m)] = i
+	}
+	for _, m := range f.Metrics {
+		k := id(m)
+		i, ok := index[k]
+		if !ok {
+			index[k] = len(s.Metrics)
+			s.Metrics = append(s.Metrics, m)
+			continue
+		}
+		prev := &s.Metrics[i]
+		if !m.Aligned(*prev) || m.BackgroundRead != nil && prev.BackgroundRead != nil || m.BackgroundWrite != nil && prev.BackgroundWrite != nil || m.ReadBPS != nil || m.WriteBPS != nil || !m.Quality.Complete || prev.SafeReadBPS != nil && m.SafeReadBPS != nil || prev.SafeWriteBPS != nil && m.SafeWriteBPS != nil {
+			conflict(s, f.Source, m.TargetID, "metricWindow")
+			prev.Quality.Complete = false
+			continue
+		}
+		if m.SafeReadBPS != nil {
+			prev.SafeReadBPS = m.SafeReadBPS
+		}
+		if m.SafeWriteBPS != nil {
+			prev.SafeWriteBPS = m.SafeWriteBPS
+		}
+		if m.BackgroundRead != nil {
+			prev.BackgroundRead = m.BackgroundRead
+		}
+		if m.BackgroundWrite != nil {
+			prev.BackgroundWrite = m.BackgroundWrite
+		}
+	}
+}
