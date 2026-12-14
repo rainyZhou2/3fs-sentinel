@@ -198,7 +198,23 @@ bin/3fsrctl lab calibrate --manifest "$MANIFEST" --policy "$POLICY" \
 - 只有模型给出已知方法、置信度和不同上下界的秒数估计，才进入区间统计。各组区间覆盖率 `recoveryHitRate` 和点预测合格率 `withinToleranceRate` 分别与 `minRecoveryHitRate` 比较。两类均有样本时必须分别达标。缺项见 `unscoredTasks`，不允许跳过缺项验收。
 - 已发生事故可用 `lab calibrate --backtest --manifest "$MANIFEST" --policy "$POLICY"`。模型受阻和未受阻样本按 `blockedByModel` 分组，报告 `blockedReasons`、可评分次数 `scored`、不可评分次数 `incomplete` 和逐例 `comparison.limitations`。仍须核验故障集合、位置、窗口和幸存位置数据。正常完成回测也退出 10，`backtestOnly=true`，`passed=false`、`acceptancePassed=false`。常规模式拒绝受阻预测。
 
-**升级与回滚**　v1/v2 的 `passed` 和退出 0 只表达本地门槛结果，`receiptStatus=LegacyUnverified`、`acceptancePassed=false`。旧清单指定恢复门槛时单独用零容差回放点预测。消费报告时先核对版本和 `acceptancePassed`，不要只看退出码。回滚时保留原始材料、公钥与配套的模拟器和 CLI，在匹配版本上只读重放。旧版 CLI 不识别 v3，不能通过删字段把历史样本升级为正式验收。无需数据库、集群权限或部署变更。
+### v3 样本独立性
+
+报告用 `scoringVersion=calibration-v2` 标识当前评分规则。清单、预测及回执格式保持不变。命令先核对文件摘要和签名，再按 `eventAt` 从早到晚检查同一清单内的观测。只有同一集群和策略可以同批比较。更换事件 ID、资源名、工作负载、任务名或重写打包时间都不能证明独立。
+
+| `trials[].exclusion.reasons` | 判定依据 |
+| --- | --- |
+| `ReusedSnapshot` | 与已保留事件复用了任一阶段快照摘要 |
+| `ReusedRecoveryObservation` | 恢复源和目的 Target、链及链版本、进度采样和完成时刻相同 |
+| `OverlappingCounterWindows` | 故障 Target 有交集，且实测的幸存位置计数窗口存在正时长的重叠。共享单一端点不算窗口重叠 |
+| `OverlappingFaultEvents` | 故障 Target 有交集，后一次事件没有严格晚于前一次受影响 Target 的最后一次重入观测。即使计数窗口不同也缺少独立证明 |
+| `MissingIndependenceEvidence` | 缺少可核对的窗口、重入或逐任务记录，或同一事件内无法区分重复进度 |
+
+每个冲突剔除后一个事件的全部读窗口和恢复任务，`conflictsWith` 给出首个冲突的已保留事件 ID。互不相交的故障目标和跨时段复用任务 ID 的新演练仍可独立计入。此检查限定在一份清单内，无法证明清单没有遗漏、现场观测真实或抽样在统计上独立。
+
+`independence` 分列事件和任务的原始、独立与剔除数量。`trials` 保留逐例结果，`groups` 只汇总保留事件，有剔除时另列 `rawGroups` 供复核门槛变化。剔除也会中断 `qualitySeries` 中的连续误差比较。即使剔除后门槛达标，只要存在剔除，正式验收仍退出 10，`passed=false` 且 `acceptancePassed=false`。回测也执行相同检查，始终无验收资格。`precommitVerified` 单独反映事前登记。v1/v2 沿用跨事件重复摘要退出 4 的规则。
+
+**升级与回滚**　v1/v2 的 `passed` 和退出 0 只表达本地门槛结果，`receiptStatus=LegacyUnverified`、`acceptancePassed=false`。旧清单指定恢复门槛时单独用零容差回放点预测。消费报告时核对 `evidenceVersion=v3`、`scoringVersion=calibration-v2` 和 `acceptancePassed=true`。无评分版本的旧报告必须用原始工件重新核验。回滚时保留原始材料、公钥与配套的模拟器和 CLI，在匹配版本上只读重放。旧版 CLI 不识别 v3，不能通过删字段把历史样本升级为正式验收。无需数据库、集群权限或部署变更。
 
 ## 跨事件预测质量
 

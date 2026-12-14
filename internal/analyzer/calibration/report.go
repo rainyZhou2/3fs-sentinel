@@ -9,6 +9,8 @@ import (
 )
 
 type Trial struct {
+	sample            *observations
+	Exclusion         *Exclusion       `json:"exclusion,omitempty"`
 	Topology          string           `json:"topologyFingerprint,omitempty"`
 	Config            string           `json:"configVersion,omitempty"`
 	BlockedReasons    []string         `json:"blockedReasons,omitempty"`
@@ -147,6 +149,9 @@ type Group struct {
 }
 
 type Report struct {
+	ScoringVersion      string          `json:"scoringVersion"`
+	Independence        *Independence   `json:"independence,omitempty"`
+	RawGroups           []Group         `json:"rawGroups,omitempty"`
 	Quality             []QualitySeries `json:"qualitySeries,omitempty"`
 	BacktestOnly        bool            `json:"backtestOnly"`
 	PointToleranceNanos *int64          `json:"pointToleranceNanos,omitempty"`
@@ -167,10 +172,38 @@ type Report struct {
 // Use the number of comparable target windows as the weight, never a mean
 // of drill means. An incomplete trial remains visible and fails the gate.
 func (r *Report) Summarize() {
-	r.Groups = nil
-	r.Quality = qualitySeries(r.Trials)
-	r.Passed = len(r.Trials) > 0 && !r.BacktestOnly
+	r.ScoringVersion = "calibration-v2"
+	r.Independence = nil
+	r.RawGroups = nil
 	r.PrecommitVerified = len(r.Trials) > 0 && r.EvidenceVersion == "v3"
+	for i := range r.Trials {
+		r.PrecommitVerified = r.PrecommitVerified && r.Trials[i].PrecommitVerified
+		r.Trials[i].Exclusion = nil
+	}
+	selected := r.Trials
+	r.Passed = len(r.Trials) > 0 && !r.BacktestOnly
+	if r.EvidenceVersion == "v3" {
+		selected, r.Independence = independentTrials(r.Trials)
+		if r.Independence.ExcludedTrials != 0 {
+			r.RawGroups = r.summarizeGroups(r.Trials)
+			r.Passed = false
+		}
+		if !r.PrecommitVerified || r.PointToleranceNanos == nil || r.MinHitRate == nil {
+			r.Passed = false
+		}
+	}
+	r.Quality = qualitySeries(r.Trials)
+	r.Groups = r.summarizeGroups(selected)
+	for _, g := range r.Groups {
+		if len(g.Reasons) > 0 {
+			r.Passed = false
+		}
+	}
+	r.AcceptancePassed = r.Passed && r.PrecommitVerified
+}
+
+func (r *Report) summarizeGroups(trials []Trial) []Group {
+	groups := []Group{}
 	type key struct {
 		kind     model.ActionType
 		workload string
@@ -178,17 +211,16 @@ func (r *Report) Summarize() {
 	}
 	indices := map[key]int{}
 	var points [][]PointError
-	for _, trial := range r.Trials {
+	for _, trial := range trials {
 		k := key{trial.Kind, trial.Workload, trial.Blocked}
-		r.PrecommitVerified = r.PrecommitVerified && trial.PrecommitVerified
 		i, ok := indices[k]
 		if !ok {
-			i = len(r.Groups)
+			i = len(groups)
 			indices[k] = i
-			r.Groups = append(r.Groups, Group{Kind: k.kind, Workload: k.workload, Blocked: k.blocked})
+			groups = append(groups, Group{Kind: k.kind, Workload: k.workload, Blocked: k.blocked})
 			points = append(points, nil)
 		}
-		g := &r.Groups[i]
+		g := &groups[i]
 		g.Trials++
 		if len(trial.Comparison.Limitations) > 0 || len(trial.Comparison.Models) == 0 {
 			g.Incomplete++
@@ -225,8 +257,8 @@ func (r *Report) Summarize() {
 			points[i] = append(points[i], m.Errors...)
 		}
 	}
-	for i := range r.Groups {
-		g := &r.Groups[i]
+	for i := range groups {
+		g := &groups[i]
 		if g.Blocked {
 			g.Reasons = append(g.Reasons, "BlockedForecast")
 		}
@@ -251,12 +283,6 @@ func (r *Report) Summarize() {
 		if r.MinHitRate != nil && g.Points != nil && (g.Points.ToleranceRate == nil || *g.Points.ToleranceRate < *r.MinHitRate) {
 			g.Reasons = append(g.Reasons, "PointToleranceRateNotMet")
 		}
-		if len(g.Reasons) > 0 {
-			r.Passed = false
-		}
 	}
-	if r.EvidenceVersion == "v3" && (!r.PrecommitVerified || r.PointToleranceNanos == nil || r.MinHitRate == nil) {
-		r.Passed = false
-	}
-	r.AcceptancePassed = r.Passed && r.PrecommitVerified
+	return groups
 }

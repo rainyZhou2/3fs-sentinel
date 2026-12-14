@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"testing"
+	"time"
 
 	"github.com/3fsrf/3fs-reliability-fabric/internal/model"
 )
@@ -63,7 +64,7 @@ func TestRecoveryPointsAndIntervalsHaveSeparateDenominators(t *testing.T) {
 func TestRecoveryGroupAggregatesPerTaskAndSeparatesBlockedBacktests(t *testing.T) {
 	threshold, limit := 1., int64(1_000_000)
 	read := 0.
-	trial := func(values ...float64) Trial {
+	trial := func(event int64, values ...float64) Trial {
 		var estimates []model.RecoveryResult
 		times := map[string]float64{}
 		for i, actual := range values {
@@ -72,14 +73,15 @@ func TestRecoveryGroupAggregatesPerTaskAndSeparatesBlockedBacktests(t *testing.T
 			times[id] = actual
 		}
 		score := ScoreRecovery(estimates, times, &limit)
-		return Trial{PrecommitVerified: true, Recovery: &score, Comparison: Comparison{Models: []ModelError{{Model: "uniform", Compared: 1, Predicted: 1, MAE: &read}}}}
+		at := time.Unix(event, 0)
+		return Trial{ID: fmt.Sprint(event), EventAt: at, sample: &observations{targets: map[string]bool{"b": true}, start: at, end: at.Add(time.Second), rejoined: at.Add(time.Minute)}, PrecommitVerified: true, Recovery: &score, Comparison: Comparison{Models: []ModelError{{Model: "uniform", Compared: 1, Predicted: 1, MAE: &read}}}}
 	}
-	r := Report{EvidenceVersion: "v3", MinHitRate: &threshold, PointToleranceNanos: &limit, Trials: []Trial{trial(2.001), trial(2, 2, 2)}}
+	r := Report{EvidenceVersion: "v3", MinHitRate: &threshold, PointToleranceNanos: &limit, Trials: []Trial{trial(1, 2.001), trial(101, 2, 2, 2)}}
 	r.Summarize()
 	if !r.Passed || !r.AcceptancePassed || r.Groups[0].HitRate != nil || r.Groups[0].Points.Samples != 4 || math.Abs(r.Groups[0].Points.MAE-0.00025) > 1e-10 || r.Groups[0].Points.P50 != 0 {
 		t.Fatal(r)
 	}
-	r.Trials[0] = trial(1, 2)
+	r.Trials[0] = trial(1, 1, 2)
 	r.Summarize()
 	if r.Passed || r.AcceptancePassed || *r.Groups[0].Points.ToleranceRate != 0.8 {
 		t.Fatal(r)

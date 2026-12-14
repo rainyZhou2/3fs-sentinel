@@ -135,14 +135,14 @@ func calibrateCommand(policy *string) *cobra.Command {
 				return exit(4, fmt.Errorf("drills must use the same cluster and policy"))
 			}
 			report.Cluster, report.PolicyHash = cluster, hash
-			hashes := []string{trial.BaselineHash, trial.ObservedHash}
-			if trial.Recovery != nil {
-				hashes = append(hashes, trial.Recovery.Hash)
+			if m.Version == "v3" {
+				// Across v3 trials this is an auditable exclusion, even for identical files.
+				clear(seen)
 			}
-			if trial.RejoinedHash != "" {
-				hashes = append(hashes, trial.RejoinedHash)
-			}
-			for _, digest := range hashes {
+			for _, digest := range trial.SnapshotHashes() {
+				if digest == "" {
+					continue
+				}
 				if seen[digest] {
 					return exit(4, fmt.Errorf("snapshot reused across drill observations"))
 				}
@@ -290,10 +290,14 @@ func (run drillScoring) scoreDrill(ctx context.Context, d drillCase, policy stri
 			return t, "", "", err
 		}
 		if criteria != nil {
-			if err := d.verifyClosure(ctx, g, rg, p, result, criteria.Release); err != nil {
+			rejoined, err := d.verifyClosure(ctx, g, rg, p, result, criteria.Release)
+			if err != nil {
 				return t, "", "", err
 			}
 			t.RejoinedHash = d.RejoinedHash
+			if criteria.Version == "v3" {
+				t.BindObservations(prediction.Blast.FailedTargetIDs, observed, rejoined, during.Recoveries, result.completed)
+			}
 		}
 		t.Recovery = &result.RecoveryScore
 	}

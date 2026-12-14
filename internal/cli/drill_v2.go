@@ -101,23 +101,25 @@ func verifyStage(ctx context.Context, stage string, g *graph.Graph, p model.Poli
 	return report.ValidUntil, nil
 }
 
-func (d drillCase) verifyClosure(ctx context.Context, before, recovering *graph.Graph, p model.Policy, result recoveryObservation, release string) error {
+func (d drillCase) verifyClosure(ctx context.Context, before, recovering *graph.Graph, p model.Policy, result recoveryObservation, release string) (*graph.Graph, error) {
 	if result.Hash != d.RecoveryHash || result.TraceHash != d.TraceHash {
-		return exit(3, fmt.Errorf("pinned recovery or trace differs from artifact"))
+		return nil, exit(3, fmt.Errorf("pinned recovery or trace differs from artifact"))
 	}
 	if _, err := verifyStage(ctx, "recovery", recovering, p, result.Hash, release); err != nil {
-		return err
+		return nil, err
 	}
 	s, m, _, g, err := loadGraph(d.Rejoined, "")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if m.ContentHash != d.RejoinedHash {
-		return exit(3, fmt.Errorf("pinned rejoined snapshot differs from artifact"))
+		return nil, exit(3, fmt.Errorf("pinned rejoined snapshot differs from artifact"))
 	}
 	if s.CreatedAt.After(time.Now()) || !s.ObservedAt.After(recovering.Snapshot().CreatedAt) || !planner.EvidenceAfter(s, result.LastCompletion) || !before.SamePlacement(g) {
-		return exit(4, fmt.Errorf("expected same placement and a new observation strictly after recovery completion"))
+		return nil, exit(4, fmt.Errorf("expected same placement and a new observation strictly after recovery completion"))
 	}
-	_, err = verifyStage(ctx, "rejoined", g, p, m.ContentHash, release)
-	return err
+	if _, err = verifyStage(ctx, "rejoined", g, p, m.ContentHash, release); err != nil {
+		return nil, err
+	}
+	return g, nil
 }

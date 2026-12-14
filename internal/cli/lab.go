@@ -86,6 +86,7 @@ func labCommand() *cobra.Command {
 }
 
 type recoveryObservation struct {
+	completed map[string]time.Time
 	calibration.RecoveryScore
 	LastCompletion time.Time              `json:"lastCompletion"`
 	Elapsed        map[string]float64     `json:"elapsedSeconds"`
@@ -126,6 +127,7 @@ func evaluateRecovery(ctx context.Context, trace string, g *graph.Graph, m artif
 		}
 	}
 	durations := map[string]float64{}
+	completed := map[string]time.Time{}
 	var latest time.Time
 	for _, c := range v.Completed {
 		sampled, exists := samples[c.ID]
@@ -141,9 +143,10 @@ func evaluateRecovery(ctx context.Context, trace string, g *graph.Graph, m artif
 			return recoveryObservation{}, exit(2, fmt.Errorf("completion duration outside time range"))
 		}
 		durations[c.ID] = elapsed.Seconds()
+		completed[c.ID] = c.End
 	}
 	score := calibration.ScoreRecovery(estimates, durations, toleranceNanos)
 	score.TraceHash = fmt.Sprintf("sha256:%x", sha256.Sum256(raw))
 	score.Hash = m.ContentHash
-	return recoveryObservation{RecoveryScore: score, LastCompletion: latest, Elapsed: durations, Estimates: estimates}, nil
+	return recoveryObservation{completed: completed, RecoveryScore: score, LastCompletion: latest, Elapsed: durations, Estimates: estimates}, nil
 }

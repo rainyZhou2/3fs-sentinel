@@ -57,6 +57,9 @@ func qualitySeries(trials []Trial) []QualitySeries {
 		}
 		group := &series[i]
 		sample := QualitySample{ID: t.ID, Event: t.EventAt, Models: t.Comparison.Models, Limitations: slices.Clone(t.Comparison.Limitations)}
+		if t.Exclusion != nil {
+			sample.Limitations = append(sample.Limitations, t.Exclusion.Reasons...)
+		}
 		if !model.ValidTopologyFingerprint(k.pin) || k.config == "" || k.config == "unknown" {
 			sample.Limitations = append(sample.Limitations, "UnknownPlacementRevision")
 		}
