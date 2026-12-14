@@ -36,7 +36,7 @@ func simulateBatch(ctx context.Context, s *model.ClusterSnapshot, in model.Simul
 		if err != nil {
 			return result, err
 		}
-		result.Maintenance.Secondary = &model.SecondaryProjection{Node: secondary, Hash: digest, Feasible: stress.FeasibleByModel, Stages: stress.Maintenance.Stages, Checks: stress.Checks}
+		result.Maintenance.Secondary = &model.SecondaryProjection{ImpactChange: ImpactChange(result.Candidate, stress.Candidate), Node: secondary, Hash: digest, Feasible: stress.FeasibleByModel, Stages: stress.Maintenance.Stages, Checks: stress.Checks}
 		gate := model.FeasibilityCheck{Dimension: "SecondaryFailure", Status: "Pass"}
 		if !stress.FeasibleByModel {
 			gate.Status = "Blocked"

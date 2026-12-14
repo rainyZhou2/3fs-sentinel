@@ -4,7 +4,7 @@
 
 - 使用 Go 1.26.12 或兼容的更新工具链。[兼容矩阵与管理采集压测](../test/compatibility/README.md) 列出双轮查询的预算、限流、合成及脱敏样本的区别。新 Gateway 的每身份默认值为 6 RPC/s，升级前按管理端实测能力配置，二进制与 systemd 单元须成对切换。
 - [只读 Lab 配置](../test/lab/README.md) 包含 `3fsrctl doctor`、事件实测对照和恢复时间校准。建议前检查新鲜度、位置覆盖和检查结果。[共享 Target 和同步证据](../test/evidence/README.md) 规定了 tagChains、recoveryProgress 与 recoveryPaths 的口径。
-- [计划复核](../test/review/README.md) 包含 inspect、diff、explain、export 和审批绑定。启用导出将同时开放快照与计划分析，升级前复查所有 Token 持有者。暂停审批，备份后先更新 StorageCluster 与 StorageMaintenancePlan CRD，再更新所有 Controller 和 CLI。新审批必须填写 spec.approval.reviewedAnalysisHash。新模型 maintenance-v5 绑定[批次与压力场景](../test/maintenance/batches.md)。需重新采集、模拟和复核。保留 recovery-v2、recovery-v3、maintenance-v4 对应版本的程序和数据供历史复核。回退时先停写并归档新对象，保留扩展 Schema，避免裁剪哈希或丢失历史凭证。
+- [计划复核](../test/review/README.md) 包含 inspect、diff、explain、export 和审批绑定。启用导出将同时开放快照与计划分析，升级前复查所有 Token 持有者。暂停审批，备份后先更新 StorageCluster 与 StorageMaintenancePlan CRD，再更新所有 Controller 和 CLI。新审批必须填写 spec.approval.reviewedAnalysisHash。新模型 maintenance-v6 绑定[批次与压力场景](../test/maintenance/batches.md)。需重新采集、模拟和复核。保留 recovery-v2、recovery-v3、maintenance-v4、maintenance-v5 对应版本的程序和数据供历史复核。回退时先停写并归档新对象，保留扩展 Schema，避免裁剪哈希或丢失历史凭证。
 - 发布前分别执行[跨节点共享卷验收](../test/ha/README.md)、[规模与长稳检查](../test/scale/README.md)及[扫描、签名与验签](../test/packaging/README.md)。
 
 - [Linux 采集器](../deploy/collector/README.md) 与 [分片采集](../test/evidence/README.md) 分别负责设备与指标。启用前确认管理面允许额外的双轮读取。磁盘索引已纳入拓扑指纹，旧指纹不能跨版本比较。
@@ -70,7 +70,7 @@
 
 所有副本同步集群、计划与策略缓存后才就绪。策略读取暂时不可用时，最新查询返回 HTTP 503，客户端应在超时预算内重试。计划查询保留未模拟、模型否决和通过三种状态。观测固定策略内容摘要，新计划允许同名同内容的策略重建，已有计划仍校验策略 UID 和代次。
 
-新版模拟器为 `maintenance-v5`。从遥测获取数据路径状态时，诊断、计划与恢复复核都要求与拓扑绑定的有效 direct 读探针。buffered 成功只能作为本机诊断信息，无法单独证明数据路径健康。在线核验不接受 `--allow-buffered-probe`。计划有效期还受指标、探针和路径的最早到期时间限制。升级前先配置直接读并保存旧版 CLI 用于旧分析重放。升级或回退时同步切换 CLI 和 Controller，再采集并重新评估，禁止复用跨版本审批。此调整不需要新增授权。
+新版模拟器为 `maintenance-v6`。从遥测获取数据路径状态时，诊断、计划与恢复复核都要求与拓扑绑定的有效 direct 读探针。buffered 成功只能作为本机诊断信息，无法单独证明数据路径健康。在线核验不接受 `--allow-buffered-probe`。计划有效期还受指标、探针和路径的最早到期时间限制。升级前先配置直接读并保存旧版 CLI 用于旧分析重放。升级或回退时同步切换 CLI 和 Controller，再采集并重新评估，禁止复用跨版本审批。此调整不需要新增授权。
 
 ## ClickHouse 原生表
 

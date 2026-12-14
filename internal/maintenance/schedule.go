@@ -85,6 +85,8 @@ type Batch struct {
 }
 
 type Stress struct {
+	model.ImpactChange
+	Checks   []model.FeasibilityCheck `json:"checks"`
 	Node     string                   `json:"node"`
 	Hash     string                   `json:"hash"`
 	Feasible bool                     `json:"feasibleByModel"`
@@ -149,7 +151,7 @@ func Build(ctx context.Context, g *graph.Graph, in model.SimulationInput, r Requ
 				return out, err
 			}
 			ok = stress.FeasibleByModel
-			next.Secondary = &Stress{Node: r.Secondary, Hash: digest, Feasible: ok, Stages: stress.Maintenance.Stages}
+			next.Secondary = &Stress{ImpactChange: simulator.ImpactChange(b.Candidate, stress.Candidate), Checks: stress.Checks, Node: r.Secondary, Hash: digest, Feasible: ok, Stages: stress.Maintenance.Stages}
 		}
 		if !ok && len(proposal) > 1 {
 			why := "CombinedGuardrail"

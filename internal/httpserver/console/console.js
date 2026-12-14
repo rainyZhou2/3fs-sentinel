@@ -113,13 +113,14 @@ async function load(route,params,render,connecting=false) {
   const controller=new AbortController();
   request=controller;
   const timeout=setTimeout(()=>controller.abort("timeout"),35000);
-  const isPlan=route==="planList"||route==="plans"||route==="rejoin";
+  const evidence=route==="assessment"||route==="rejoin";
+  const isPlan=route==="planList"||route==="plans"||evidence;
   const args=new URLSearchParams({cluster,...params});
   if (!isPlan && route!=="overview" && meta) {
     args.set("hash",meta.snapshotHash);
     args.set("policyHash",meta.policyHash);
   }
-  const path=route==="planList"?"../api/v1/plans?"+new URLSearchParams(params):route==="rejoin" ? "../api/v1/plans/"+encodeURIComponent(params.name)+"/rejoin?"+new URLSearchParams({uid:params.uid,hash:params.hash}) : isPlan ? "../plans/"+encodeURIComponent(params.name) : "../api/v1/"+route+"?"+args;
+  const path=route==="planList"?"../api/v1/plans?"+new URLSearchParams(params):evidence ? "../api/v1/plans/"+encodeURIComponent(params.name)+"/"+route+"?"+new URLSearchParams({uid:params.uid,hash:params.hash}) : isPlan ? "../plans/"+encodeURIComponent(params.name) : "../api/v1/"+route+"?"+args;
   const output=connecting ? $("login-error") : $("error");
   output.textContent="";
   const pending=el("div","empty","正在查询…");
@@ -431,6 +432,7 @@ function simulation(result,data,run) {
   if (stress) lines.push(["额外故障 · "+stress.node,stress.feasibleByModel?"通过":"阻断",stress.checks.flatMap(c=>c.reasons||[]).join(" · ")||"—"]);
   const counts={"失效 Target":data.failedTargets,"受影响复制链":data.affectedChains,"受影响链表":data.affectedTables,
     "风险链变化":number(data.atRiskBefore)+" → "+number(data.atRiskAfter)};
+  if (stress) Object.assign(counts,{"额外失效 Target":stress.additionalTargets,"新增受影响链":stress.additionalChains});
   if (data.maintenance) counts["链头或链尾受影响"]=data.maintenance.roleRisks;
   result.append(el("section","panel",el("div","row",el("h2","",actions[data.action.type]+" · "+(data.action.nodeIDs?.join(", ")||data.action.resourceId)),
     data.feasibleByModel?badge("模型可行","good"):badge("模型未通过","bad")),facts(counts)),
@@ -451,10 +453,30 @@ function plan(result,data,name) {
         "观测":timestamp(data.snapshot.observedAt),"建议截止":data.validUntilUnix?timestamp(new Date(data.validUntilUnix*1000)):"未知",
         "批准":data.approval?.approvedAt?timestamp(data.approval.approvedAt):"未批准","基线 SHA-256":data.snapshot.hash})));
   }
+  if (data.batchNodes?.length) result.append(facts({"维护节点":data.batchNodes.join(", "),"额外故障":data.secondaryNode||"无"}));
+  if (data.phase==="Simulated" && data.binding?.planUID && data.analysisArtifactHash) {
+    const details=el("div","stack");
+    const open=button("查看审批前检查",()=>{
+      details.replaceChildren();
+      load("assessment",{name,uid:data.binding.planUID,hash:data.analysisArtifactHash},v=>{
+        if(v.planUID!==data.binding.planUID||v.analysisHash!==data.analysisArtifactHash||v.snapshotHash!==data.snapshot?.hash||v.policyHash!==data.binding.policyHash) {
+          $("error").textContent="评审依据已变化，请重新读取计划。";
+          return;
+        }
+        const rows=checks=>checks.map(c=>[c.name||c.dimension,state(c.status),c.reasons?.join(" · ")||"—"]);
+        const secondary=v.maintenance?.secondaryProjection;
+        details.append(table(["主场景与联合检查","结论","依据"],rows([...(v.maintenance?.stages||[]),...v.checks])));
+        if(secondary) details.append(facts({"额外故障节点":secondary.node,"新增失效 Target":secondary.additionalTargets,"新增受影响链":secondary.additionalChains}),
+          table(["额外故障检查","结论","依据"],rows(secondary.checks)),
+          table(["模型","读峰值 B/s","写峰值 B/s","利用率上界"],(secondary.peaks||[]).map(p=>[p.model,number(p.peakReadBps),number(p.peakWriteBps),number(p.peakUtilization)])));
+      });
+    });
+    result.append(el("section","panel stack",open,details));
+  }
   if (data.approval?.approvedByHuman && data.binding?.planUID && data.analysisArtifactHash && data.batchNodes?.length) {
     const check=el("button","primary","复核批准批次的恢复状态");
     const details=el("div","stack");
-    result.append(el("div","panel stack",facts({"维护节点":data.batchNodes.join(", "),"额外故障":data.secondaryNode||"无"}),check,details));
+    result.append(el("div","panel stack",check,details));
     check.onclick=()=>{
       details.replaceChildren();
       load("rejoin",{name,uid:data.binding.planUID,hash:data.analysisArtifactHash},v=>{

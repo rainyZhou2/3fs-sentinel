@@ -3,6 +3,7 @@ package maintenance
 import (
 	"github.com/3fsrf/3fs-reliability-fabric/internal/graph"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/model"
+	"github.com/3fsrf/3fs-reliability-fabric/internal/simulator"
 )
 
 type roleEvaluator func([]model.Action) (model.AnalysisBundle, string, error)
@@ -18,6 +19,7 @@ type RoleProjection struct {
 }
 
 type RoleStress struct {
+	model.ImpactChange
 	Node     string                   `json:"node"`
 	Hash     string                   `json:"hash"`
 	Feasible bool                     `json:"feasibleByModel"`
@@ -25,24 +27,14 @@ type RoleStress struct {
 }
 
 type ReadChange struct {
-	Model  string   `json:"model"`
-	Before *float64 `json:"originalPeakReadBps,omitempty"`
-	After  *float64 `json:"candidatePeakReadBps,omitempty"`
-	Delta  *float64 `json:"deltaPeakReadBps,omitempty"`
-}
-
-func peakRead(scenario model.RedirectionModelResult) *float64 {
-	if len(scenario.Loads) == 0 {
-		return nil
-	}
-	var peak float64
-	for _, load := range scenario.Loads {
-		if !load.ProjectedReadBPS.Known {
-			return nil
-		}
-		peak = max(peak, load.ProjectedReadBPS.Upper)
-	}
-	return &peak
+	BeforeWrite *float64 `json:"originalPeakWriteBps,omitempty"`
+	AfterWrite  *float64 `json:"candidatePeakWriteBps,omitempty"`
+	BeforeUtil  *float64 `json:"originalPeakUtilization,omitempty"`
+	AfterUtil   *float64 `json:"candidatePeakUtilization,omitempty"`
+	Model       string   `json:"model"`
+	Before      *float64 `json:"originalPeakReadBps,omitempty"`
+	After       *float64 `json:"candidatePeakReadBps,omitempty"`
+	Delta       *float64 `json:"deltaPeakReadBps,omitempty"`
 }
 
 // Compare the same outage on the same chain membership. The simulator
@@ -53,12 +45,14 @@ func readChanges(before, after *model.RedirectionResult) []ReadChange {
 		return changes
 	}
 	for _, original := range before.Models {
-		change := ReadChange{Model: original.Model, Before: peakRead(original)}
+		prev := simulator.Peak(original)
+		change := ReadChange{Model: original.Model, Before: prev.Read, BeforeWrite: prev.Write, BeforeUtil: prev.Utilization}
 		for _, candidate := range after.Models {
 			if candidate.Model != original.Model {
 				continue
 			}
-			change.After = peakRead(candidate)
+			next := simulator.Peak(candidate)
+			change.After, change.AfterWrite, change.AfterUtil = next.Read, next.Write, next.Utilization
 			if change.Before != nil && change.After != nil {
 				delta := *change.After - *change.Before
 				change.Delta = &delta
@@ -105,7 +99,7 @@ func projectRolePlan(g *graph.Graph, r Request, b model.AnalysisBundle, plan []m
 		if err != nil {
 			return result, err
 		}
-		result.Secondary = &RoleStress{Node: r.Secondary, Hash: digest, Feasible: stress.FeasibleByModel, Checks: stress.Checks}
+		result.Secondary = &RoleStress{ImpactChange: simulator.ImpactChange(projection.Candidate, stress.Candidate), Node: r.Secondary, Hash: digest, Feasible: stress.FeasibleByModel, Checks: stress.Checks}
 		if !stress.FeasibleByModel {
 			result.Status = "SecondaryBlocked"
 			return result, nil

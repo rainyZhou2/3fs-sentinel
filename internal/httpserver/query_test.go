@@ -298,3 +298,15 @@ func TestBatchSimulationAndRejoinQueries(t *testing.T) {
 	consoleGet(t, h, strings.Replace(endpoint, "uid=p", "uid=q", 1), "unit", 409)
 	consoleGet(t, h, endpoint, "unit", 200)
 }
+
+func TestAssessmentRequiresPlanIdentity(t *testing.T) {
+	cfg, hash := testConsole(t, 0)
+	cfg.ReadCluster = "east"
+	cfg.ViewerTokenHash = sha256.Sum256([]byte("viewer"))
+	h := New(cfg).Handler()
+	path := "/api/v1/plans/first/assessment?uid=p&hash=" + hash
+	consoleGet(t, h, path, "", 401)
+	consoleGet(t, h, path, "viewer", 403)
+	consoleGet(t, h, path+"&uid=x", "unit", 400)
+	consoleGet(t, h, path, "unit", 503)
+}

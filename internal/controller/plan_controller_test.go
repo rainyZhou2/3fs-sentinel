@@ -454,6 +454,14 @@ func TestReviewRejectsStaleInputs(t *testing.T) {
 				}
 			}
 			r := f.reconciler()
+			assessed, assessmentErr := r.ReviewAssessment(ctx, f.request.NamespacedName, uid, hash)
+			if kind == "current" {
+				if assessmentErr != nil || assessed.UID != uid || assessed.Hash != hash || len(assessed.Checks) == 0 || assessed.Feasible != p.Status.FeasibleByModel {
+					t.Fatal(assessed, assessmentErr)
+				}
+			} else if assessmentErr == nil {
+				t.Fatal("stale assessment")
+			}
 			m, err := r.ReviewAnalysis(ctx, f.request.NamespacedName, uid, hash)
 			if kind == "current" {
 				if err != nil || m.ContentHash != hash {

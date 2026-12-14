@@ -96,10 +96,24 @@ func (Simulator) Simulate(ctx context.Context, snapshot *model.ClusterSnapshot, 
 	return bundle, nil
 }
 
+func failureKind(action model.ActionType) string {
+	switch action {
+	case model.FailSSD:
+		return "SSD"
+	case model.FailNode, model.EvaluateMaintenance:
+		return "Node"
+	case model.FailRack:
+		return "Rack"
+	case model.FailNetworkDomain:
+		return "NetworkDomain"
+	}
+	return ""
+}
+
 func applyAction(snapshot *model.ClusterSnapshot, g *graph.Graph, p model.Policy, action model.Action, failed map[string]struct{}) error {
 	switch action.Type {
 	case model.FailSSD, model.FailNode, model.FailRack, model.FailNetworkDomain, model.EvaluateMaintenance:
-		kind := map[model.ActionType]string{model.FailSSD: "SSD", model.FailNode: "Node", model.FailRack: "Rack", model.FailNetworkDomain: "NetworkDomain", model.EvaluateMaintenance: "Node"}[action.Type]
+		kind := failureKind(action.Type)
 		targets, err := g.TargetsForResource(kind, action.ResourceID)
 		if err != nil {
 			return err

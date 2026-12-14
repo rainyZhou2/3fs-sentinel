@@ -66,7 +66,19 @@ type MaintenanceStage struct {
 	Reasons []string `json:"reasons,omitempty"`
 }
 
+type ProjectionPeak struct {
+	Model       string   `json:"model"`
+	Read        *float64 `json:"peakReadBps,omitempty"`
+	Write       *float64 `json:"peakWriteBps,omitempty"`
+	Utilization *float64 `json:"peakUtilization,omitempty"`
+}
+type ImpactChange struct {
+	AdditionalTargets int              `json:"additionalTargets"`
+	AdditionalChains  int              `json:"additionalChains"`
+	Peaks             []ProjectionPeak `json:"peaks,omitempty"`
+}
 type SecondaryProjection struct {
+	ImpactChange
 	Node     string             `json:"node"`
 	Hash     string             `json:"hash"`
 	Feasible bool               `json:"feasibleByModel"`

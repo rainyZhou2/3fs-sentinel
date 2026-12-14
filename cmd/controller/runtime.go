@@ -207,6 +207,9 @@ func registerAPI(ctx context.Context, m ctrl.Manager, store artifact.Store, reco
 	config.PlanAnalysis = func(ctx context.Context, name, uid, hash string) (artifact.Manifest, error) {
 		return reconciler.ReviewAnalysis(ctx, client.ObjectKey{Namespace: namespace, Name: name}, uid, hash)
 	}
+	config.Assessment = func(ctx context.Context, name, uid, hash string) (any, error) {
+		return reconciler.ReviewAssessment(ctx, client.ObjectKey{Namespace: namespace, Name: name}, uid, hash)
+	}
 	config.Rejoin = func(ctx context.Context, name, uid, hash string) (any, error) {
 		return reconciler.ReviewRejoin(ctx, client.ObjectKey{Namespace: namespace, Name: name}, uid, hash)
 	}

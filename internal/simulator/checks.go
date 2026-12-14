@@ -107,6 +107,25 @@ func assess(bundle *model.AnalysisBundle, g, base *graph.Graph) {
 		}
 	}
 	if r.Blast != nil {
+		var missing []string
+		for _, a := range bundle.Input.Actions {
+			kind := failureKind(a.Type)
+			if kind == "" {
+				continue
+			}
+			ids, err := base.TargetsForResource(kind, a.ResourceID)
+			mapped := false
+			for _, id := range ids {
+				if len(base.ChainsForTarget(id)) > 0 {
+					mapped = true
+					break
+				}
+			}
+			if err != nil || !mapped {
+				missing = append(missing, "UnmappedFailureResource "+kind+"/"+a.ResourceID)
+			}
+		}
+		check("FailureCoverage", "Unknown", missing...)
 		if len(r.Blast.AffectedChainIDs) == 0 {
 			check("AffectedChains", "Unknown", "failed resources have no mapped chains")
 		} else if float64(len(r.Blast.AffectedChainIDs))/float64(len(s.Chains)) > p.Guardrails.MaxAffectedChainRatio {
