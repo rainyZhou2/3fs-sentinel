@@ -1,0 +1,44 @@
+syntax = "proto3";
+package gateway.v1;
+
+option go_package = "github.com/3fsrf/3fs-reliability-fabric/api/gateway/v1;gatewayv1";
+
+service AdminGateway {
+  rpc Capabilities(CapabilitiesRequest) returns (CapabilitiesResponse);
+  rpc ListNodes(QueryRequest) returns (stream CommandChunk);
+  rpc ListTargets(QueryRequest) returns (stream CommandChunk);
+  rpc ListChains(QueryRequest) returns (stream CommandChunk);
+  rpc ListChainTables(QueryRequest) returns (stream CommandChunk);
+}
+
+message CapabilitiesRequest {
+  string cluster_id = 1;
+}
+
+message ChainTableSelector {
+  string table_id = 2;
+  string version = 3;
+}
+
+message QueryRequest {
+  string cluster_id = 1;
+  string format_version = 4;
+  ChainTableSelector table = 5;
+}
+
+message CapabilitiesResponse {
+  string release = 1;
+  string config_version = 2;
+  repeated string supported_rpcs = 3;
+  bool chunk_level_verified = 4;
+  bool chain_version_capture = 5;
+}
+
+message CommandChunk {
+  bytes data = 1;
+  uint64 sequence = 2;
+  bool last = 3;
+  string command_id = 4;
+  string observed_at = 5;
+  string format_version = 6;
+}
