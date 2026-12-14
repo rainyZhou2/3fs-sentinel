@@ -185,15 +185,15 @@ type PathHealth struct {
 }
 
 type WorkloadRecord struct {
-	ID             string      `json:"id"`
-	Kind           string      `json:"kind"`
-	ChainTableID   string      `json:"chainTableId"`
-	MappingTrusted bool        `json:"mappingTrusted"`
-	WindowStart    time.Time   `json:"windowStart"`
-	WindowEnd      time.Time   `json:"windowEnd"`
-	SLOBreached    bool        `json:"sloBreached"`
-	ObservedP99MS  *float64    `json:"observedP99Ms,omitempty"`
-	Quality        DataQuality `json:"quality"`
+	ID             string         `json:"id"`
+	Kind           string         `json:"kind"`
+	ChainTableID   string         `json:"chainTableId"`
+	MappingTrusted bool           `json:"mappingTrusted"`
+	WindowStart    time.Time      `json:"windowStart"`
+	WindowEnd      time.Time      `json:"windowEnd"`
+	SLOBreached    SLOObservation `json:"sloBreached,omitzero"`
+	ObservedP99MS  *float64       `json:"observedP99Ms,omitempty"`
+	Quality        DataQuality    `json:"quality"`
 }
 
 type ClusterSnapshot struct {

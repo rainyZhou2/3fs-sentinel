@@ -23,6 +23,7 @@ type Graph struct {
 	domainTargets map[string][]string
 	metrics       map[string][]model.TargetMetrics
 	metricIssues  map[string]string
+	rejected      map[string][]measurementContract
 }
 
 func Build(s *model.ClusterSnapshot) (*Graph, error) {
@@ -84,6 +85,7 @@ func Build(s *model.ClusterSnapshot) (*Graph, error) {
 		rows, reason := model.ReconcileTraffic(g.metrics[targetID], len(g.targetChains[targetID]), s.CreatedAt)
 		if reason != "" {
 			g.metricIssues[targetID] = reason
+			g.retainRejectedContract(targetID)
 		}
 		g.metrics[targetID] = rows
 	}

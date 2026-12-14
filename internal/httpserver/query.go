@@ -4,6 +4,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -14,6 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/3fsrf/3fs-reliability-fabric/internal/analyzer/workload"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/model"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/planner"
 	"github.com/3fsrf/3fs-reliability-fabric/pkg/artifact"
@@ -248,6 +250,10 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request, route string, fil
 		data, err = s.trends(ctx, v, latest)
 	} else {
 		data, err = v.result(ctx, route)
+	}
+	if errors.Is(err, workload.ErrBudgetExceeded) {
+		fail(422, "workload_budget_exceeded")
+		return
 	}
 	if err != nil || ctx.Err() != nil {
 		fail(422, "analysis_unavailable")

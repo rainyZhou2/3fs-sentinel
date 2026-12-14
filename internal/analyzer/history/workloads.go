@@ -21,6 +21,7 @@ type Job struct {
 	WindowEnd      time.Time `json:"windowEnd"`
 	Mapping        string    `json:"mapping"`
 	Reason         string    `json:"reason,omitempty"`
+	SLOStatus      string    `json:"sloStatus"`
 	SLOBreached    *bool     `json:"sloBreached,omitempty"`
 	ObservedP99MS  *float64  `json:"observedP99Ms,omitempty"`
 	CoOccurrence   string    `json:"coOccurrence"`
@@ -34,40 +35,6 @@ type observedTable struct {
 	start, end time.Time
 	ambiguous  bool
 	affected   int
-}
-
-// The existing SLO correlation traverses one mapped table per breached
-// workload. Limit that expansion before invoking the shared analyzer.
-func checkWorkloadBudget(s *model.ClusterSnapshot) error {
-	if len(s.Workloads) > 50000 {
-		return fmt.Errorf("workload count exceeds 50000")
-	}
-	if len(s.Workloads) == 0 {
-		return nil
-	}
-	width := map[string]int{}
-	for _, c := range s.Chains {
-		width[c.ID] = len(c.OrderedTargetIDs)
-	}
-	positions := map[string]int64{}
-	for _, t := range s.ChainTables {
-		for _, id := range t.ChainIDs {
-			positions[t.ID] += int64(width[id])
-		}
-	}
-	left := int64(2_000_000)
-	for _, w := range s.Workloads {
-		if !validLabels(w.ID, w.Kind, w.ChainTableID) {
-			return fmt.Errorf("invalid workload labels")
-		}
-		if w.SLOBreached && w.MappingTrusted {
-			left -= positions[w.ChainTableID]
-			if left < 0 {
-				return fmt.Errorf("workload correlation exceeds position budget")
-			}
-		}
-	}
-	return nil
 }
 
 func (o *Observation) jobs(ctx context.Context, g *graph.Graph, p model.Policy, links []model.WorkloadFinding, opts Options) error {
@@ -95,6 +62,9 @@ func (o *Observation) jobs(ctx context.Context, g *graph.Graph, p model.Policy, 
 		_, exists := tables[t.ID]
 		row := observedTable{version: t.Version, start: t.Quality.ObservedAt, end: t.Quality.ObservedAt, ambiguous: exists}
 		for _, id := range t.ChainIDs {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			c, _ := g.Chain(id)
 			if at := c.Quality.ObservedAt; at.Before(row.start) {
 				row.start = at
@@ -121,7 +91,10 @@ func (o *Observation) jobs(ctx context.Context, g *graph.Graph, p model.Policy, 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		job := Job{ID: w.ID, Kind: w.Kind, WindowStart: w.WindowStart, WindowEnd: w.WindowEnd, Mapping: "MappingUnknown", Exposure: "NotRequested", CoOccurrence: "Unknown", Causality: "Unknown"}
+		if !validLabels(w.ID, w.Kind, w.ChainTableID) {
+			return fmt.Errorf("invalid workload labels")
+		}
+		job := Job{SLOStatus: "Unavailable", ID: w.ID, Kind: w.Kind, WindowStart: w.WindowStart, WindowEnd: w.WindowEnd, Mapping: "MappingUnknown", Exposure: "NotRequested", CoOccurrence: "Unknown", Causality: "Unknown"}
 		if opts.NodeID != "" {
 			job.Exposure = "Unknown"
 		}
@@ -129,7 +102,16 @@ func (o *Observation) jobs(ctx context.Context, g *graph.Graph, p model.Policy, 
 		if !w.Quality.UsableAt(s.CreatedAt, age) || w.WindowEnd.After(w.Quality.ObservedAt) || s.CreatedAt.Sub(w.WindowEnd) > age {
 			job.Reason = "InvalidWorkloadWindow"
 		} else {
-			job.SLOBreached = &w.SLOBreached
+			switch w.SLOBreached {
+			case model.SLOMissing:
+				job.SLOStatus = "Missing"
+			case model.SLONull:
+				job.SLOStatus = "Null"
+			case model.SLOBreached:
+				job.SLOStatus, job.SLOBreached = "Breached", new(true)
+			case model.SLONotBreached:
+				job.SLOStatus, job.SLOBreached = "NotBreached", new(false)
+			}
 			if w.ObservedP99MS != nil {
 				p99 := *w.ObservedP99MS
 				job.ObservedP99MS = &p99
@@ -148,7 +130,9 @@ func (o *Observation) jobs(ctx context.Context, g *graph.Graph, p model.Policy, 
 			default:
 				job.Mapping, job.ChainTableID, job.TableVersion = "Trusted", w.ChainTableID, t.version
 				switch {
-				case !w.SLOBreached:
+				case job.SLOBreached == nil:
+					job.CoOccurrence = "Unknown"
+				case !*job.SLOBreached:
 					job.CoOccurrence = "NoBreach"
 				case o.Complete && overlap[w.ID]:
 					job.CoOccurrence = "Observed"

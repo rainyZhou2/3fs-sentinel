@@ -11,6 +11,7 @@ import (
 
 	"github.com/3fsrf/3fs-reliability-fabric/internal/analyzer"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/analyzer/recovery"
+	"github.com/3fsrf/3fs-reliability-fabric/internal/analyzer/workload"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/graph"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/model"
 )
@@ -173,12 +174,13 @@ func observe(ctx context.Context, g *graph.Graph, id string, p model.Policy) (Ob
 	if !validLabels(id, s.ClusterID, s.ConfigVersion, s.Capabilities.Release) {
 		return o, model.AnalysisResult{}, errors.New("invalid observation labels")
 	}
-	if err := checkWorkloadBudget(s); err != nil {
-		return o, model.AnalysisResult{}, err
-	}
 	a, err := (analyzer.Runner{}).Run(ctx, g, p, nil)
 	var budget *recovery.BudgetError
 	if errors.As(err, &budget) {
+		// Recovery can stop projection before the shared workload analysis runs.
+		if err := workload.CheckBudget(ctx, s); err != nil {
+			return o, model.AnalysisResult{}, err
+		}
 		o.MissingReasons = append(o.MissingReasons, "RecoveryBudgetExceeded")
 		a, err = (analyzer.Runner{}).ObserveTopology(ctx, g, p)
 		chains := map[string]bool{}

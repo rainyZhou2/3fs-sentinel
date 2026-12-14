@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/3fsrf/3fs-reliability-fabric/api/v1alpha1"
+	"github.com/3fsrf/3fs-reliability-fabric/internal/analyzer/workload"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/model"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/planner"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/simulator"
@@ -122,6 +123,9 @@ func (r *MaintenancePlanReconciler) simulate(ctx context.Context, p *v1alpha1.St
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if errors.Is(err, workload.ErrBudgetExceeded) {
+			return r.phase(ctx, p, "Failed", workload.ErrBudgetExceeded.Error(), "workload correlation exceeds the analysis budget")
 		}
 		return r.phase(ctx, p, "Failed", "SimulationFailed", "simulation rejected the supplied inputs")
 	}

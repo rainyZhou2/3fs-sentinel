@@ -248,6 +248,9 @@ func (run drillScoring) scoreDrill(ctx context.Context, d drillCase, policy stri
 	if post.CreatedAt.After(time.Now()) {
 		return t, "", "", exit(4, fmt.Errorf("future drill observation"))
 	}
+	if err := t.BindQuality(ctx, g, observed); err != nil {
+		return t, "", "", exit(4, err)
+	}
 	prediction := analysis.Candidate.Redirection
 	compare := calibration.CompareProjection
 	if criteria == nil {

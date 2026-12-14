@@ -77,7 +77,7 @@ func (d shape) Collect(ctx context.Context, _ model.CollectInput) (model.Fragmen
 		table.ChainIDs = append(table.ChainIDs, chain.ID)
 	}
 	for i := range f.Workloads {
-		f.Workloads[i] = model.WorkloadRecord{ID: strconv.Itoa(i), Kind: "Checkpoint", MappingTrusted: true, ChainTableID: f.ChainTables[i%tableCount].ID, WindowStart: now.Add(-time.Minute), WindowEnd: now, Quality: q, SLOBreached: i%100 == 0}
+		f.Workloads[i] = model.WorkloadRecord{ID: strconv.Itoa(i), Kind: "Checkpoint", MappingTrusted: true, ChainTableID: f.ChainTables[i%tableCount].ID, WindowStart: now.Add(-time.Minute), WindowEnd: now, Quality: q, SLOBreached: model.ObservedSLO(i%100 == 0)}
 	}
 	for _, path := range []string{"ManagementPath", "MetadataPath", "DataPath", "ObservabilityPath"} {
 		f.Paths = append(f.Paths, model.PathHealth{Path: path, State: "Healthy", ObservedAt: now, Quality: q})

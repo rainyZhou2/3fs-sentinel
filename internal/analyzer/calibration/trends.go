@@ -18,16 +18,18 @@ type QualitySample struct {
 }
 
 type QualitySeries struct {
-	Kind     model.ActionType `json:"kind"`
-	Resource string           `json:"resourceId"`
-	Workload string           `json:"workload"`
-	Topology string           `json:"topologyFingerprint,omitempty"`
-	Config   string           `json:"configVersion"`
-	Blocked  bool             `json:"blockedByModel"`
-	Verified bool             `json:"precommitVerified"`
-	Scored   int              `json:"scored"`
-	Unscored int              `json:"unscored"`
-	Events   []QualitySample  `json:"events"`
+	PlacementHash   string           `json:"placementHash,omitempty"`
+	MeasurementHash string           `json:"measurementHash,omitempty"`
+	Kind            model.ActionType `json:"kind"`
+	Resource        string           `json:"resourceId"`
+	Workload        string           `json:"workload"`
+	Topology        string           `json:"topologyFingerprint,omitempty"`
+	Config          string           `json:"configVersion"`
+	Blocked         bool             `json:"blockedByModel"`
+	Verified        bool             `json:"precommitVerified"`
+	Scored          int              `json:"scored"`
+	Unscored        int              `json:"unscored"`
+	Events          []QualitySample  `json:"events"`
 }
 
 // Historical differences are descriptive only. Never bridge an unscored
@@ -41,19 +43,19 @@ func qualitySeries(trials []Trial) []QualitySeries {
 		return cmp.Compare(a.ID, b.ID)
 	})
 	type key struct {
-		kind                            model.ActionType
-		resource, workload, pin, config string
-		blocked, verified               bool
+		kind                                                    model.ActionType
+		resource, workload, pin, config, placement, measurement string
+		blocked, verified                                       bool
 	}
 	index := map[key]int{}
 	var series []QualitySeries
 	for _, t := range ordered {
-		k := key{t.Kind, t.Resource, t.Workload, t.Topology, t.Config, t.Blocked, t.PrecommitVerified}
+		k := key{t.Kind, t.Resource, t.Workload, t.Topology, t.Config, t.PlacementHash, t.MeasurementHash, t.Blocked, t.PrecommitVerified}
 		i, ok := index[k]
 		if !ok {
 			i = len(series)
 			index[k] = i
-			series = append(series, QualitySeries{Kind: k.kind, Resource: k.resource, Workload: k.workload, Topology: k.pin, Config: k.config, Blocked: k.blocked, Verified: k.verified})
+			series = append(series, QualitySeries{Kind: k.kind, Resource: k.resource, Workload: k.workload, Topology: k.pin, Config: k.config, PlacementHash: k.placement, MeasurementHash: k.measurement, Blocked: k.blocked, Verified: k.verified})
 		}
 		group := &series[i]
 		sample := QualitySample{ID: t.ID, Event: t.EventAt, Models: t.Comparison.Models, Limitations: slices.Clone(t.Comparison.Limitations)}
@@ -62,6 +64,12 @@ func qualitySeries(trials []Trial) []QualitySeries {
 		}
 		if !model.ValidTopologyFingerprint(k.pin) || k.config == "" || k.config == "unknown" {
 			sample.Limitations = append(sample.Limitations, "UnknownPlacementRevision")
+		}
+		if !model.ValidTopologyFingerprint(k.placement) {
+			sample.Limitations = append(sample.Limitations, "UnknownPhysicalPlacement")
+		}
+		if !model.ValidTopologyFingerprint(k.measurement) {
+			sample.Limitations = append(sample.Limitations, "UnknownMeasurementContract")
 		}
 		if len(sample.Models) == 0 || slices.ContainsFunc(sample.Models, func(m ModelError) bool { return m.MAE == nil || m.Compared == 0 || m.Compared != m.Predicted }) {
 			sample.Limitations = append(sample.Limitations, "UnscoredReadWindow")

@@ -28,7 +28,7 @@ func observed(second int64, read float64) *model.ClusterSnapshot {
 		s.Metrics = append(s.Metrics, model.TargetMetrics{TargetID: id, WindowStart: at.Add(-30 * time.Minute), WindowEnd: at, SchemaVersion: "1", Aggregation: "mean", ReadBPS: &read, WriteBPS: &zero, SafeReadBPS: &capacity, SafeWriteBPS: &capacity, BackgroundRead: &zero, BackgroundWrite: &zero, Quality: q})
 	}
 	for _, id := range []string{"w3", "w1", "w2"} {
-		s.Workloads = append(s.Workloads, model.WorkloadRecord{ID: id, Kind: "Checkpoint", WindowStart: at.Add(-time.Minute), WindowEnd: at, Quality: q, MappingTrusted: id != "w3", ChainTableID: "table", SLOBreached: id != "w2"})
+		s.Workloads = append(s.Workloads, model.WorkloadRecord{ID: id, Kind: "Checkpoint", WindowStart: at.Add(-time.Minute), WindowEnd: at, Quality: q, MappingTrusted: id != "w3", ChainTableID: "table", SLOBreached: model.ObservedSLO(id != "w2")})
 	}
 	return s
 }

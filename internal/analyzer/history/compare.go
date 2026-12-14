@@ -112,19 +112,28 @@ func compare(o *Observation, prior Observation, before, after *graph.Graph) {
 			break
 		}
 	}
+	contractChanged, windowStalled := false, false
 	for _, t := range a.Targets {
 		if len(before.ChainsForTarget(t.ID)) == 0 {
 			continue
+		}
+		if !before.SameTrafficContract(after, t.ID) {
+			contractChanged = true
 		}
 		old, ok := before.MetricsForTarget(t.ID)
 		next, found := after.MetricsForTarget(t.ID)
 		if !ok || !found {
 			continue
 		}
-		if old.QueryID != next.QueryID || old.Quality.Source != next.Quality.Source || old.SchemaVersion != next.SchemaVersion || old.Aggregation != next.Aggregation || old.WindowEnd.Sub(old.WindowStart) != next.WindowEnd.Sub(next.WindowStart) {
-			o.VersionChanges = append(o.VersionChanges, "TrafficContract")
-			break
+		if !next.WindowStart.After(old.WindowStart) || !next.WindowEnd.After(old.WindowEnd) {
+			windowStalled = true
 		}
+	}
+	if contractChanged {
+		o.VersionChanges = append(o.VersionChanges, "TrafficContract")
+	}
+	if windowStalled {
+		o.VersionChanges = append(o.VersionChanges, "TrafficWindowNotAdvanced")
 	}
 	if len(o.VersionChanges) > 0 || !o.Complete || !prior.Complete {
 		return

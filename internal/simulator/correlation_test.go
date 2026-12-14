@@ -9,7 +9,7 @@ import (
 func TestWorkloadMapping(t *testing.T) {
 	s, in := fixture(t)
 	s.Metrics[0].ReadBPS = rate(90)
-	w := model.WorkloadRecord{ID: "training", Kind: "Checkpoint", MappingTrusted: true, ChainTableID: "t", WindowStart: s.CreatedAt.Add(-time.Minute), WindowEnd: s.CreatedAt, SLOBreached: true, Quality: s.Quality}
+	w := model.WorkloadRecord{ID: "training", Kind: "Checkpoint", MappingTrusted: true, ChainTableID: "t", WindowStart: s.CreatedAt.Add(-time.Minute), WindowEnd: s.CreatedAt, SLOBreached: model.SLOBreached, Quality: s.Quality}
 	s.Workloads = []model.WorkloadRecord{w}
 	a := simulate(t, s, in)
 	if a.Baseline.Workload[0].Level != model.ContributingFactor || len(a.Baseline.Workload[0].FindingIDs) == 0 {

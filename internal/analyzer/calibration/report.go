@@ -11,6 +11,8 @@ import (
 type Trial struct {
 	sample            *observations
 	Exclusion         *Exclusion       `json:"exclusion,omitempty"`
+	PlacementHash     string           `json:"placementHash,omitempty"`
+	MeasurementHash   string           `json:"measurementHash,omitempty"`
 	Topology          string           `json:"topologyFingerprint,omitempty"`
 	Config            string           `json:"configVersion,omitempty"`
 	BlockedReasons    []string         `json:"blockedReasons,omitempty"`

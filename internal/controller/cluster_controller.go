@@ -13,6 +13,7 @@ import (
 
 	"github.com/3fsrf/3fs-reliability-fabric/api/v1alpha1"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/analyzer"
+	"github.com/3fsrf/3fs-reliability-fabric/internal/analyzer/workload"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/graph"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/model"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/observability"
@@ -122,6 +123,9 @@ func (r *StorageClusterReconciler) Reconcile(ctx context.Context, request ctrl.R
 		value.Quality.Confidence = "Degraded"
 		value.MissingData = append(value.MissingData, model.MissingData{Source: "analysis", Resource: value.ClusterID, Field: "recoveryProjection", Reason: budget.Reason})
 		analysis, err = (analyzer.Runner{}).ObserveTopology(collectCtx, index, policy)
+	}
+	if errors.Is(err, workload.ErrBudgetExceeded) {
+		return failed(workload.ErrBudgetExceeded.Error())
 	}
 	if err != nil {
 		return failed("AnalysisFailed")

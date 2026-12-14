@@ -29,20 +29,20 @@ func ReconcileTraffic(rows []TargetMetrics, members int, at time.Time) ([]Target
 	})
 	latest := rows[:0]
 	for _, m := range rows {
-		var revision string
-		for _, m := range latest {
-			if !m.comparableCounters() {
-				return nil, "unverified ClickHouse instance inventory or counter boundaries"
-			}
-			if m.Quality.Source == "clickhouse" {
-				if revision != "" && revision != m.Quality.RawReference {
-					return nil, "conflicting ClickHouse instance inventories"
-				}
-				revision = m.Quality.RawReference
-			}
-		}
 		if len(latest) == 0 || latest[len(latest)-1].ChainID != m.ChainID {
 			latest = append(latest, m)
+		}
+	}
+	var revision string
+	for _, m := range latest {
+		if !m.comparableCounters() {
+			return nil, "unverified ClickHouse instance inventory or counter boundaries"
+		}
+		if m.Quality.Source == "clickhouse" {
+			if revision != "" && revision != m.Quality.RawReference {
+				return nil, "conflicting ClickHouse instance inventories"
+			}
+			revision = m.Quality.RawReference
 		}
 	}
 	if len(latest) == 0 || len(latest) == 1 && latest[0].ChainID == "" {

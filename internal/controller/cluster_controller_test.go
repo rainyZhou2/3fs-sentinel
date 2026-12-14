@@ -23,6 +23,7 @@ type captureFactory struct {
 	now      time.Time
 	offline  bool
 	excess   bool
+	hotJobs  bool
 	deadline time.Time
 }
 
@@ -42,6 +43,11 @@ func (f *captureFactory) Collect(ctx context.Context, in model.CollectInput) (mo
 	caps, _ := f.Capabilities(ctx)
 	q := model.DataQuality{ObservedAt: f.now, Complete: true, MappingVersion: model.StateMappingV1}
 	frag := model.Fragment{Source: "admin", ObservedAt: f.now, Complete: true, Capabilities: caps, Nodes: []model.ServiceNode{{ID: "n", Quality: q}}, Targets: []model.Target{{ID: "t", NodeID: "n", State: model.Serving, Quality: q}}, Chains: []model.Chain{{ID: "c", Version: "1", OrderedTargetIDs: []string{"t"}, Quality: q}}, ChainTables: []model.ChainTable{{ID: "a", Version: "1", ChainIDs: []string{"c"}, Quality: q}}}
+	if f.hotJobs {
+		chains, jobs := workloadOverload(&frag.ChainTables[0], frag.Chains[0])
+		frag.Chains = append(frag.Chains, chains...)
+		frag.Workloads = jobs
+	}
 	if f.excess {
 		frag.Targets = append(frag.Targets, model.Target{ID: "u", NodeID: "n", State: model.Syncing, Quality: q})
 		for _, id := range []string{"a", "b", "c", "d", "e"} {
@@ -97,5 +103,14 @@ func TestClusterRecovery(t *testing.T) {
 	reconcile()
 	if cl.Status.LatestSnapshotHash == before || cl.Status.SnapshotComplete {
 		t.Fatal("recovery overload should publish a degraded snapshot", cl.Status)
+	}
+	before = cl.Status.LatestSnapshotHash
+	f.now = f.now.Add(time.Hour)
+	f.excess = false
+	f.hotJobs = true
+	reconcile()
+	ready := meta.FindStatusCondition(cl.Status.Conditions, "Ready")
+	if cl.Status.LatestSnapshotHash != before || cl.Status.SnapshotComplete || ready == nil || ready.Reason != "WorkloadBudgetExceeded" || ready.Status != metav1.ConditionFalse {
+		t.Fatal("overload must not replace the prior observation with a complete snapshot", cl.Status)
 	}
 }

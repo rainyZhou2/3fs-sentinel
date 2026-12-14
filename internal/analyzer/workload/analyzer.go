@@ -11,35 +11,52 @@ import (
 type Analyzer struct{}
 
 func (Analyzer) Analyze(ctx context.Context, s *model.ClusterSnapshot, findings []model.Finding) ([]model.WorkloadFinding, error) {
-	if err := ctx.Err(); err != nil {
+	if err := CheckBudget(ctx, s); err != nil {
 		return nil, err
 	}
-	if len(s.Workloads) == 0 {
+	if !slices.ContainsFunc(s.Workloads, func(w model.WorkloadRecord) bool { return w.SLOBreached == model.SLOBreached }) {
 		return nil, nil
 	}
 	tables := map[string]model.ChainTable{}
 	ambiguous := map[string]bool{}
 	for _, table := range s.ChainTables {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		_, exists := tables[table.ID]
 		ambiguous[table.ID] = exists
 		tables[table.ID] = table
 	}
-	chains := map[string]model.Chain{}
-	for _, chain := range s.Chains {
+	chains := make(map[string]*model.Chain, len(s.Chains))
+	for i := range s.Chains {
+		chain := &s.Chains[i]
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		chains[chain.ID] = chain
 	}
 	metrics := map[string]model.TargetMetrics{}
 	for _, m := range s.Metrics {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if m.ChainID == "" && m.WindowEnd.After(metrics[m.TargetID].WindowEnd) {
 			metrics[m.TargetID] = m
 		}
 	}
 	endpoints := map[string][]string{}
 	for _, task := range s.Recoveries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		endpoints[task.ID] = []string{task.SourceTargetID, task.DestinationTargetID}
 	}
-	byTarget, byChain := map[string][]model.Finding{}, map[string][]model.Finding{}
-	for _, f := range findings {
+	byTarget, byChain := map[string][]*model.Finding{}, map[string][]*model.Finding{}
+	for i := range findings {
+		f := &findings[i]
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if f.ChainID != "" {
 			byChain[f.ChainID] = append(byChain[f.ChainID], f)
 		}
@@ -54,12 +71,13 @@ func (Analyzer) Analyze(ctx context.Context, s *model.ClusterSnapshot, findings 
 	}
 	records := slices.Clone(s.Workloads)
 	sort.Slice(records, func(i, j int) bool { return records[i].ID < records[j].ID })
+	var budget linkBudget
 	var out []model.WorkloadFinding
 	for _, record := range records {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if !record.SLOBreached {
+		if record.SLOBreached != model.SLOBreached {
 			continue
 		}
 		result := model.WorkloadFinding{WorkloadID: record.ID, Level: model.Observed, Summary: "workload SLO breach observed"}
@@ -75,22 +93,29 @@ func (Analyzer) Analyze(ctx context.Context, s *model.ClusterSnapshot, findings 
 				return nil, err
 			}
 			chain := chains[chainID]
-			if !chain.Quality.Complete {
+			if chain == nil || !chain.Quality.Complete {
 				continue
 			}
 			observed := chain.Quality.ObservedAt
 			if !observed.Before(record.WindowStart) && !observed.After(record.WindowEnd) {
 				for _, f := range byChain[chainID] {
-					linked[f.ID] = true
+					if err := budget.link(ctx, linked, f.ID); err != nil {
+						return nil, err
+					}
 				}
 			}
 			for _, id := range chain.OrderedTargetIDs {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
 				m := metrics[id]
 				if !m.Quality.Complete || !record.WindowEnd.After(m.WindowStart) || !record.WindowStart.Before(m.WindowEnd) {
 					continue
 				}
 				for _, f := range byTarget[id] {
-					linked[f.ID] = true
+					if err := budget.link(ctx, linked, f.ID); err != nil {
+						return nil, err
+					}
 					if (f.Reason == "ReadHotspotRisk" || f.Reason == "WriteHotspotRisk") && slices.Contains(f.Evidence, model.MetricEstimated) && len(s.Recoveries) == 0 {
 						result.Level = model.ContributingFactor
 					}
@@ -98,6 +123,9 @@ func (Analyzer) Analyze(ctx context.Context, s *model.ClusterSnapshot, findings 
 			}
 		}
 		for id := range linked {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			result.FindingIDs = append(result.FindingIDs, id)
 		}
 		sort.Strings(result.FindingIDs)
@@ -108,6 +136,9 @@ func (Analyzer) Analyze(ctx context.Context, s *model.ClusterSnapshot, findings 
 			result.Summary = "mapped storage findings overlap the workload window"
 		}
 		out = append(out, result)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
