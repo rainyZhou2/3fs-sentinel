@@ -1,0 +1,45 @@
+# 只读控制面运行手册
+
+## 管理网络
+
+为每个 3FS 集群准备至少两条独立的管理访问路径，在管理节点安装匹配版本的 admin_cli 和 3fsrf-admin-gateway。为 systemd 单元创建无登录权限的 3fsrf 用户和组，检查 [单元文件](../deploy/systemd/3fsrf-admin-gateway.service) 中的路径。在 /etc/3fsrf/gateway.env 中配置 CLUSTER_ID、LISTEN、RELEASE、ALLOWED_CLIENTS 和 ADMIN_CLI。监听地址必须限定在管理网络，ALLOWED_CLIENTS 是逗号分隔的客户端证书 CN 列表，ADMIN_CLI 是受信任的绝对路径。禁止在环境中放管理凭证。
+
+在 /etc/3fsrf 下提供 admin.toml、tls.crt、tls.key、client-ca.crt 和 denied-serials。管理配置和私钥归服务账户所有，权限 0600，二进制不可由该账户改写。吊销文件按空白分隔十六进制序列号。SIGHUP 原子替换证书、客户端 CA 和拒绝列表，失败后保留旧配置。已有连接的新 RPC 会再次验证证书。变更 CN 白名单需重启，先在另一条路径确认采集成功。
+
+解析器以 3FS e23f2af 的 [ListNodes](https://github.com/deepseek-ai/3FS/blob/e23f2af/src/client/cli/admin/ListNodes.cc)、[ListChains](https://github.com/deepseek-ai/3FS/blob/e23f2af/src/client/cli/admin/ListChains.cc) 和 [ListChainTables](https://github.com/deepseek-ai/3FS/blob/e23f2af/src/client/cli/admin/ListChainTables.cc) 为适配基线。更换版本前用脱敏输出核对列宽、心跳、配置状态和按表查询语义。当前夹具来自合成数据。节点原始标签不进入快照，按集群与排序后的标签集合保存 SHA-256 摘要，限制跨组替换。摘要用于相等性判断，不能当作加密凭据。配置版本由已确认更新的 Storage 节点一致值提供，双次采集比较成员、顺序、偏好、状态和版本，不能保证全局原子一致性。
+
+## 控制面
+
+1. 先审核 `kubectl kustomize config/crd` 的三个 CRD，再按变更流程单独安装。每个受信命名空间部署一个 [Helm Release](../deploy/charts/3fsrf/README.md)，独立配置 API TLS、Bearer Token 和镜像摘要。两个副本需分布在不同节点。共享卷必须支持跨节点文件锁、原子目录重命名与目录同步。禁止多个独立控制面共用同一目录。
+2. 通过 `rbac.secretNames` 和 `rbac.configMapNames` 按名称授权读取采集配置。限制 StorageCluster、策略、数据源与状态子资源的写入权限。可编辑数据源配置的主体处于信任边界内。用集群网络策略限定 API Server、管理端和采集端的出站范围。
+3. 在 StorageCluster.spec 设置唯一的 `clusterID`、`gateways` 和 `observation`。每个 Gateway 包含 name、endpoint、serverName、caSecretRef.name 和 clientCertificateSecretRef.name。CA Secret 读取 ca.crt，客户端 Secret 同一次读取 tls.crt 与 tls.key。interval 范围为 10 秒至 1 小时，maxSnapshotAge 为正且不超过 24 小时。按双次全量采集耗时和采样窗口设置两个时限。
+4. HTTPS 服务端口 8443。/healthz、/readyz 和 /metrics 无需 Token，应将网络可达范围限于可信调用方。其余 GET 需 Bearer Token。通过 /capabilities?cluster=ID 检查实际 RPC 与最近一次采集完整性，通过 /snapshot/summary?cluster=ID 读取 Manifest 并检查 X-3fsrf-Leader、X-3fsrf-Age-Seconds 和 X-3fsrf-Stale。旧快照仍可能可读。导出默认关闭，启用后可用 `3fsrctl snapshot export --server "$HTTPS" --token-file "$TOKEN_FILE" --cluster "$CLUSTER_ID" -o "$DEST"`。客户端需信任服务证书。
+5. 每个 Prometheus 规则组默认观察一个 Release。若共用 Prometheus，按采集 job 或命名空间隔离 [告警](../deploy/monitoring/alerts.yaml) 和 [Dashboard](../deploy/monitoring/dashboard.json)，并按实际 maxSnapshotAge 调整默认 180 秒阈值。每个 Pod 单独抓取。集群状态指标由 Leader 采集，计划指标来自每个副本的缓存，按副本取最大值避免重复计数。
+
+## 可选证据来源
+
+| StorageCluster.spec 字段 | 输入与约束 |
+|---|---|
+| clickHouse | dsnSecretRef 下的 dsn 仅授予固定 counters 查询权限，要求部署方开启服务端身份验证和加密。configMapRef 的 config.json 要求 readMetric、writeMetric 和 tag 到 Target ID 的 targetAliases。targetChains 可提供可信的单链映射。window、timeout、maxGap 为纳秒整数，默认分别为 30 分钟、20 秒、最多 1 分钟。maxRows 上限 100 万。 |
+| foundationDBSecretRef | Secret 键 fdb.cluster，需定制镜像并设置 fdbcli 绝对路径。仅执行 status json。按 [FoundationDB 状态字段](https://apple.github.io/foundationdb/mr-status.html) 汇总可用性、健康、退化进程、版本和探测延迟。不能证明各 Meta 请求均成功。 |
+| topologyConfigMapRef | topology.json 使用 [hardware.Config](../internal/provider/hardware/provider.go)。拓扑仅补充机架、网络域、设备与额外证据，管理归属冲突时降级。observedAt 必须随真实观测刷新。 |
+| aiWorkloadConfigMapRef | workloads.json 为 [WorkloadRecord](../internal/model/types.go) 数组。只有经确认的表映射才能同时填写 chainTableId 和 mappingTrusted=true。 |
+| telemetrySecretRef | Secret 键 endpoint、ca.crt、tls.crt、tls.key。对固定 HTTPS 地址发起 mTLS GET，超时 10 秒，拒绝重定向。由现有采集系统按下述格式提供数据。 |
+
+遥测使用 [v1 JSON](../internal/provider/telemetry/telemetry.go)，响应上限 16 MiB。version 为 v1，clusterId 需匹配，observedAt 使用 RFC3339。nodes 记录 id、rack、networkDomain，targets 记录 id、nodeId、physicalDevice。devices 记录 id、kind、healthy 与可选的磨损百分数、延迟毫秒、每秒字节数、重传率、错误率、拥塞比例。kind 限 NVMe 或 RDMA。只有显式确认 dataPathHealthy 时才可将数据路径判为健康。可附加 failureDomains、metrics、recoveries、workloads。不要上传凭证、业务路径、训练数据或原始客户端标签。未内置特定硬件厂商及训练框架的节点采集器。
+
+速率单位为 B/s。ClickHouse 窗口终点按 UTC 向下对齐到 min(1 分钟, maxGap)，起点为终点减 window。补充容量或背景流量时使用完全相同的窗口、Target、Chain、aggregation=counter_delta_per_second_sum 和 schemaVersion=3fs-counters-v1。不同统计口径不可合并，缺失不填零。没有完整来源时仍可查询部分证据，模拟不得据此宣称可行。控制面周期分析使用默认策略，超出默认并发恢复预算时保留降级快照。维护计划单独绑定指定策略。
+
+## 建议与审批
+
+为 StorageReliabilityPolicy 和 StorageMaintenancePlan 的 clusterRef 填写 StorageCluster 的资源名。策略模式为 observe 或 recommend。推荐需要 Recommend 权限。计划的 snapshot.hash、configVersion 和 observedAt 分别取最新 Manifest 中的 contentHash、configVersion 和 sourceStart，时间截断到秒。动作可以内联，也可引用同命名空间 ConfigMap 中的 action.json。查询 /plans/{name} 或 `3fsrctl plan get "$PLAN" --namespace "$NS"`。
+
+审批默认关闭。开启前按 Helm 说明单独配置 API Server 客户端 CA、Webhook 服务证书、共享审批密钥和访问范围。审批者须具有计划更新权限和 3fsrf:approvers 组身份。复核分析结果后，使用 `3fsrctl plan approve "$PLAN" --namespace "$NS" --analysis-hash "$REVIEWED_HASH"`。再检查状态、审批人及基线。输入漂移、过期或乐观锁冲突时重新读取并复核，禁止盲目重试。Approved 仅代表建议已获批准，后续基线变化会使计划失效。保留 Kubernetes 审计与 Gateway 结构化日志，限制审计载荷中的敏感字段。
+
+## 故障处理、升级与回滚
+
+- 主副本丢失时检查 Lease、API 可用性和新副本采集时间。共享卷不可用时停止审批，确认两个节点读取同一哈希，恢复后等待新基线。多 Gateway 连续失败时检查证书、拒绝列表、固定命令与版本。不要为了恢复就绪而清空历史状态。
+- 保留期默认 168 小时。最新快照和计划引用受保护。清理失败时检查卷容量、锁与分页读取权限。删除计划前按审计要求归档。Artifact 哈希用于检测损坏，核对可信渠道记录的预期哈希才能建立来源信任。
+- 升级前暂停审批，备份 CR、CRD、凭证引用、共享卷和当前镜像摘要。旧格式未覆盖 cluster.json 或缺失策略时间字段时，应保留旧工具离线查阅，用新版本重新采集、模拟并复核。不要在同一卷混跑不兼容的写入版本。密钥轮换需所有副本一致且滚动重启。
+- 回滚时停止新版本写入，按兼容矩阵恢复原镜像、Chart 值和原卷。若新对象包含旧 Schema 不支持的字段，先导出并按版本转换，禁止直接删除 CRD 或 PVC。没有 SQL 表迁移。恢复后验证只读采集、快照导出、过期拒绝和选主，再恢复审批。
+- 发布前用隔离 3FS Lab、真实 ClickHouse 和 FoundationDB、设备及 AI 指标校准估算。另需验证跨节点 RWX、准入证书、网络策略和有效 RBAC，执行 24 小时长稳、不同负载分布下的候选评估与安全合规检查。本机 envtest 不覆盖这些条件。
