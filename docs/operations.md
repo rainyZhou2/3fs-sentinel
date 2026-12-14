@@ -10,6 +10,19 @@
 - [Linux 采集器](../deploy/collector/README.md) 与 [分片采集](../test/evidence/README.md) 分别负责设备与指标。启用前确认管理面允许额外的双轮读取。磁盘索引已纳入拓扑指纹，旧指纹不能跨版本比较。
 - [控制台和查询 API](../test/console/README.md) 可用 `api.enableConsole` 独立开启。启用 `api.enableExport` 后需审查整个命名空间的令牌持有人及导出权限。控制台读取当前策略，历史快照的分析结果应按原策略重放。[维护建议](../test/maintenance/README.md)不签发指令，审批不代表执行。
 
+升级前执行 `make upgrade-matrix`，详见[兼容与回退矩阵](../test/upgrade/README.md)。本版使用 maintenance-v6，v5 分析仅允许保留盘点和按规则清理，不可作为当前审批依据。回退前暂停自动清理，保存两个版本的工具、原始观测、分析及独立签名记录，恢复对应的计量配置与策略后重新观测。自定义 FDB 客户端另按[可选镜像](../deploy/fdb/README.md)核验。默认镜像不含该客户端。
+
+## 证据接入交接表
+
+| 责任来源 | 空间与时间粒度 | 权限与版本切换 |
+|---|---|---|
+| 管理端 Gateway | 节点、Target、链、表，双轮采集时间与配置版本 | 限定只读 RPC 和客户端身份。升级时核对管理端版本、解析映射与两轮一致性 |
+| 设备与拓扑采集 | 节点、NVMe、RDMA 端口，实际观测时间 | 只读设备和映射，核对设备、盘位、机架归属后切换遥测 v1。重新核对管理面指纹 |
+| ClickHouse 计数发布方 | 每个位置和实例的读写计数，UTC 对齐的两端 | 固定查询权限，计量使用 target-io-v2。实例变化时与预期清单和分片一起切换 |
+| 恢复进度、预算与读探针发布方 | 同步任务、路径、起止样本、预算实测时间和有效期、独立读取时刻 | 只读计量目录与探针文件，按 [采集契约](../deploy/collector/README.md) 成组替换并校验端点和时间，不能从可达性推断恢复完成 |
+| 作业与 SLO 来源 | 作业窗口、表映射、违约字段 | 仅具名配置可读，更换映射后重核信任。缺失与 null 保留为未知，旧数据已固化的 false 无法还原 |
+| 可选 FDB 状态来源 | 单次状态探测时间和客户端版本 | 具名 Secret、只读状态命令，同步更换兼容客户端及运行库 |
+
 ## 管理网络
 
 为每个 3FS 集群准备至少两条独立的管理访问路径，在管理节点安装匹配版本的 admin_cli 和 3fsrf-admin-gateway。为 systemd 单元创建无登录权限的 3fsrf 用户和组，检查 [单元文件](../deploy/systemd/3fsrf-admin-gateway.service) 中的路径。在 /etc/3fsrf/gateway.env 中配置 CLUSTER_ID、LISTEN、RELEASE、ALLOWED_CLIENTS 和 ADMIN_CLI。监听地址必须限定在管理网络，ALLOWED_CLIENTS 是逗号分隔的客户端证书 CN 列表，ADMIN_CLI 是受信任的绝对路径。禁止在环境中放管理凭证。

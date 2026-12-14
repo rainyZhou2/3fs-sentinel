@@ -87,7 +87,7 @@ func (m Manifest) validate(retiring bool) error {
 		schema = snapshotSections()
 	case model.AnalysisAPIVersion:
 		// Historical engines may be retired but cannot authorize a current plan.
-		legacy := retiring && (m.NormalizerVersion == "recovery-v2" || m.NormalizerVersion == "recovery-v3")
+		legacy := retiring && (m.NormalizerVersion == "recovery-v2" || m.NormalizerVersion == "recovery-v3" || m.NormalizerVersion == "maintenance-v5")
 		if m.ParserVersion != "none" || (m.NormalizerVersion != model.SimulatorVersion && !legacy) {
 			return fmt.Errorf("unsupported analysis parser or simulator")
 		}

@@ -118,7 +118,7 @@ func (s *Server) access(hash [32]byte, route string, r *http.Request) string {
 	if operator == 1 {
 		return "operator"
 	}
-	if route == "operator" || route == "export" || s.config.ReadCluster == "" {
+	if route == "operator" || route == "schedule" || route == "export" || s.config.ReadCluster == "" {
 		return ""
 	}
 	values, err := url.ParseQuery(r.URL.RawQuery)
@@ -152,7 +152,7 @@ func (s *Server) authorize(route string, next http.Handler) http.Handler {
 		}
 		pool := s.workers
 		switch route {
-		case "simulate", "trends":
+		case "simulate", "trends", "schedule", "snapshots":
 			pool = s.simulations
 		case "export":
 			pool = s.exports

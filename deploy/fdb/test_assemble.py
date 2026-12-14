@@ -25,6 +25,7 @@ class AssemblyTest(unittest.TestCase):
                 self.assertIn("CONTROLLER_IMAGE=" + controller, argv)
                 self.assertIn("CLIENT_IMAGE=" + client, argv)
                 self.assertIn("--network=none", argv)
+                self.assertIn("--provenance=false", argv)
                 self.assertIn("--platform=linux/amd64", argv)
                 self.assertIn("--output=type=oci,dest=image.tar", argv)
                 self.assertEqual(argv[-1], "-")

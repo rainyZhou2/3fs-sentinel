@@ -20,6 +20,21 @@ python3 deploy/fdb/assemble.py \
 
 记录代码版本、两个镜像摘要、目标架构、构建器版本和产物摘要，另行审核 SBOM、许可证、漏洞和凭据扫描结果。镜像发布后取目标仓库的清单摘要填写 Helm `image.repository` 和 `image.digest`，不要使用 tar 文件摘要。
 
+## 离线核验可选镜像
+
+分别取得受信的 Controller 与客户端单平台 OCI 归档，镜像引用应固定对应平台的清单摘要。可选归档单独保存，不能直接加入标准版已签名的 dist。以下以 amd64 为例。
+
+```sh
+python3 deploy/fdb/verify.py --arch amd64 \
+  --controller "$CONTROLLER_IMAGE" --controller-oci "$CONTROLLER_OCI" \
+  --client "$FDB_CLIENT_IMAGE" --client-oci "$FDB_CLIENT_OCI" \
+  --assembled-oci "$PWD/dist/3fsrfd-fdb-amd64.oci.tar"
+```
+
+工具只读取本地文件，检查来源清单摘要、平台、配置、层大小、压缩和解压后摘要。要求客户端基础层完整保留，核对 `/usr/bin/fdbcli` 的存在及可执行权限，限定新增层只能提供与标准镜像相同的 Controller，检查其入口和运行身份。输出三份清单摘要及两个程序摘要。请与构建记录、独立签名及授权的目标发布版本一并保管。升级和回退分别检查对应版本全套输入，混用另一版 Controller 或遗漏客户端层均失败。
+
+当前只接受单平台 OCI 1.0 布局的普通 tar 归档，层使用 tar 或 gzip，最多 128 层。每份归档及各层解压后合计分别最多 2 GiB，要求本机有足够的私有临时空间。多平台索引、额外启动命令和影响客户端路径的删除标记会被拒绝。组装时与标准控制器一致，使用 `--provenance=false` 输出单平台内容，须另行保存和审核构建来源。此工具不执行归档内的程序。层一致性无法证明动态库与集群兼容，仍需目标平台的构建预检、实际启动和授权环境中的状态采集验证。
+
 ## 启用与故障定位
 
 1. 设置 `fdbcli: /usr/bin/fdbcli`。保持只读根文件系统，保留私有可写临时目录。二进制须为非空的普通可执行文件，文件和直接父目录均不能是符号链接，不能带 setuid、setgid 或组及其他用户写权限。使用可信镜像固定父级路径和依赖。

@@ -185,3 +185,4 @@ td.wrap {white-space: normal; min-width: 240px; overflow-wrap: anywhere}
 .panel > progress + p {margin-top: 6px}
 @media(min-width:851px) {#workspace {background:linear-gradient(to right,var(--night) 185px,transparent 185px)}}
 @media(min-width:1161px) {#workspace {background:linear-gradient(to right,var(--night) 225px,transparent 225px)}}
+pre {max-width:100%; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font-size:0.85rem;}

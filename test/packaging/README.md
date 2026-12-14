@@ -59,3 +59,7 @@ cp test/packaging/browser/package*.json "$tools/"
 npm ci --prefix "$tools" --ignore-scripts --omit=optional --no-audit --no-fund
 NODE_PATH="$tools/node_modules" go test -mod=readonly -count=1 -tags=browser -timeout=2m ./test/console
 ```
+
+## 升级和回退检查
+
+[离线兼容矩阵](../upgrade/README.md)使用固定历史源码和当前代码各自的 CLI、Controller、Webhook、CRD 与归档验签器。可选 FDB 制品应在签名目录外按[独立清单核验](../../deploy/fdb/README.md#离线核验可选镜像)，保留配套版本。历史材料须使用对应模拟器重放。

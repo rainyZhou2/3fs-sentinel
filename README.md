@@ -137,6 +137,8 @@ bin/3fsrctl plan verify-rejoin --input "$SNAPSHOT" --after "$AFTER" --policy "$P
 
 Open `/console/` on the Controller HTTPS endpoint to explore nodes, targets, chains, risks and recovery tasks, simulate maintenance or look up a plan. Set `api.enableConsole=true` to enable the [console and v1 queries](test/console/README.md) with downloads disabled. Optional summary and viewer tokens are scoped to one cluster. **Enabling `api.enableExport` grants the operator token access to snapshot and analysis downloads across the namespace.** The console performs no changes to 3FS.
 
+Use the [capacity preflight](docs/capacity.md) to size retention and the [offline upgrade matrix](test/upgrade/README.md) to check compatibility. Operators can compare role changes and split batches in the console, then download a fresh, unapproved plan. Submission and approval require separate Kubernetes permissions.
+
 ![Chinese console showing risk and recovery on a synthetic cluster](test/console/overview.png)
 
 ## Deployment

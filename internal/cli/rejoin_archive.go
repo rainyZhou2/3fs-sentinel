@@ -31,6 +31,11 @@ func validReview(v maintenance.Verification, at time.Time) bool {
 	if !labelValid(v.PlanUID) || !artifact.ValidHash(v.AnalysisHash) || !artifact.ValidHash(v.After) || !artifact.ValidHash(v.Before) || v.Before == v.After || !artifact.ValidHash(v.PolicyHash) || !at.Before(v.ValidUntil) {
 		return false
 	}
+	if !v.BeforeObservedAt.IsZero() || !v.AfterObservedAt.IsZero() {
+		if v.BeforeObservedAt.IsZero() || !v.AfterObservedAt.After(v.BeforeObservedAt) || v.AfterObservedAt.After(at) {
+			return false
+		}
+	}
 	action := model.Action{Type: model.EvaluateMaintenanceBatch, NodeIDs: v.Nodes}
 	if action.Validate() != nil {
 		return false
@@ -128,7 +133,8 @@ func inspectRejoinCommand() *cobra.Command {
 			ctx, cancel := context.WithTimeout(c.Context(), 2*time.Minute)
 			defer cancel()
 			got, err := maintenance.Verify(ctx, g, post, in, n.ContentHash, v.Nodes, r.CheckedAt)
-			if err != nil || got.Rejoined != v.Rejoined || got.ValidUntil.Before(v.ValidUntil) || !reflect.DeepEqual(got.Checks, v.Checks) || !reflect.DeepEqual(got.Reasons, v.Reasons) {
+			sameObservations := v.AfterObservedAt.IsZero() || got.BeforeObservedAt.Equal(v.BeforeObservedAt) && got.AfterObservedAt.Equal(v.AfterObservedAt)
+			if err != nil || !sameObservations || got.Rejoined != v.Rejoined || got.ValidUntil.Before(v.ValidUntil) || !reflect.DeepEqual(got.Checks, v.Checks) || !reflect.DeepEqual(got.Reasons, v.Reasons) {
 				return exit(4, fmt.Errorf("historical replay differs from recorded assessment"))
 			}
 		}

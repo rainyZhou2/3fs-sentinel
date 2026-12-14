@@ -269,7 +269,7 @@ func TestStoreBaselineAnalysis(t *testing.T) {
 }
 
 func TestRetentionOfPriorSimulator(t *testing.T) {
-	for _, version := range []string{"recovery-v2", "recovery-v3"} {
+	for _, version := range []string{"recovery-v2", "recovery-v3", "maintenance-v5"} {
 		t.Run(version, func(t *testing.T) { testRetentionOfVersion(t, version) })
 	}
 }

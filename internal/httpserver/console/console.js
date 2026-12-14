@@ -10,6 +10,8 @@ const riskNames = {
 const statuses = {Serving:"服务中", Syncing:"同步中", Offline:"离线", Unknown:"未知"};
 const actions = {EvaluateMaintenance:"节点维护",EvaluateMaintenanceBatch:"批次维护",FailNode:"节点故障",FailSSD:"SSD 故障",FailRack:"机架故障",FailNetworkDomain:"网络域故障"};
 const messages = {
+  catalogue_unavailable:"保留目录不可用或超过查询上限，请按摘要查询。",
+  approval_or_observation_changed:"计划、审批或观测已变化，请重新查询。",
   unauthorized:"请检查访问凭据。", forbidden:"访问凭据无效，请重新输入。",
   busy:"查询繁忙，稍后重试。",cluster_unavailable:"找不到唯一集群，请核对集群 ID。",
   snapshot_unavailable:"快照不可用或校验失败。请检查集群 ID 和最近一次采集。",
@@ -99,7 +101,8 @@ function updateAge() {
     verdict.textContent="复核已过期，请重新检查";
     verdict.className="tag caution";
   }
-  if ($("run")) $("run").disabled=stale||!meta.canSimulate;
+  for (const b of content.querySelectorAll("#run,.needs-fresh")) b.disabled=stale||!meta.canSimulate;
+  if (stale||!meta.canSimulate) content.querySelectorAll(".draft").forEach(e=>e.replaceChildren());
 }
 function bind(response,info) {
   meta=info;
@@ -337,7 +340,7 @@ function estimate(value) {
 function cells(key,x) {
   switch(key) {
     case "nodes": return [jump(x.id,"targets",{node:x.id}),x.role,state(x.status),x.rack,x.networkDomain,x.targets,x.configVersion,x.targets?jump("模拟维护","simulate",{id:x.id}):"—"];
-    case "targets":return [jump(x.id,"chains",{target:x.id}),x.nodeId,x.device,state(x.state),(x.rawPublicState||"未知")+" / "+(x.rawLocalState||"未知"),x.chains,x.metricIssue||"—"];
+    case "targets":return [jump(x.id,"chains",{target:x.id}),jump(x.nodeId,"simulate",{action:"EvaluateMaintenanceBatch",id:x.nodeId}),x.device?jump(x.device,"simulate",{action:"FailSSD",id:x.device}):"未知",state(x.state),(x.rawPublicState||"未知")+" / "+(x.rawLocalState||"未知"),x.chains,x.metricIssue||"—"];
     case "tables":return [jump(x.id,"chains",{table:x.id+"@"+x.version}),x.version,x.complete?"完整":"不完整",x.chains];
     case "chains":{
       const members=el("div","jump");
@@ -350,7 +353,7 @@ function cells(key,x) {
     case "risks":return [x.severity==="critical"?badge("严重","bad"):badge("警告","caution"),jump(x.chainId,"chains",{id:x.chainId}),x.reason,x.evidence.join(", "),x.summary];
     case "recoveries":return [x.id,x.source+" → "+x.destination,x.pendingBytes==null?"未知":BigInt(x.pendingBytes).toLocaleString("zh-CN"),estimate(x.estimate?.effectiveBandwidthBps),estimate(x.estimate?.recoverySeconds),
       x.unavailable||[...(x.estimate?.limitations||[]),...(x.estimate?.bottlenecks||[])].join(" · ")||"—"];
-    case "simulate":return [x.chainId,x.failedTargetIds.join(", "),x.remainingStates.serving,x.belowPolicy?badge("是","bad"):"否"];
+    case "simulate":return [jump(x.chainId,"chains",{id:x.chainId}),x.failedTargetIds.join(", "),x.remainingStates.serving,x.belowPolicy?badge("是","bad"):"否"];
   }
 }
 function table(titles,rows) {
@@ -378,12 +381,17 @@ function tool(key,params) {
   const form=el("form","toolbar");
   const choice=select(actions,params.action,"模拟动作");
   const submit=el("button","primary",sim?"运行模拟":"查询计划");
-  const secondary=field("额外故障节点（可选）");
+  const secondary=field("额外故障节点（可选）",params.secondary);
+  const size=field("每批最多节点数",params.maxBatch||"4");
+  size.type="number";size.min=1;size.max=8;size.required=true;
+  const arrange=button("排批与比较",()=>reviewSchedule(result,{id:input.value.trim(),secondary:secondary.value.trim(),maxBatch:size.value}),"needs-fresh");
   if (sim) {
     form.append(choice);submit.id="run";
     choice.onchange=()=>{
       const batch=choice.value==="EvaluateMaintenanceBatch";
       secondary.hidden=!batch;
+      size.hidden=arrange.hidden=!batch||meta.access!=="operator";
+      size.disabled=size.hidden;
       input.placeholder=batch?"节点 ID，用英文逗号分隔":"资源 ID";
       input.maxLength=batch?512:128;
     };
@@ -394,7 +402,7 @@ function tool(key,params) {
     input.maxLength=253;
   }
   form.append(input);
-  if(sim) form.append(secondary);
+  if(sim) form.append(secondary,size,arrange);
   form.append(submit);
   const result=el("div","stack");
   const note=sim?"批次维护可同时选择多个节点，额外故障单独评估。模拟不会创建计划或修改集群。":
@@ -407,22 +415,26 @@ function tool(key,params) {
     result.replaceChildren();
     $("error").replaceChildren();
   };
-  function run(offset) {
+  function run(offset,pinned) {
     result.replaceChildren();
     const id=input.value.trim();
     const args=sim?{action:choice.value,id,offset}:{name:id};
     if (sim && !secondary.hidden && secondary.value.trim()) args.secondary=secondary.value.trim();
     load(key,args,data=>{
       if (sim) simulation(result,data,run);
-      else plan(result,data,id);
+      else if (data.uid && data.binding?.planUID && data.uid!==data.binding.planUID || pinned && (pinned.namespace!==data.namespace||data.namespace!==meta.namespace||data.name!==id||
+          !pinned.uid||pinned.uid!==data.uid||(pinned.analysisHash||"")!==(data.analysisArtifactHash||""))) {
+        result.append(badge("计划已被替换或评估发生变化，请重新浏览列表","bad"));
+      } else plan(result,data,id);
     });
   }
   form.onsubmit=event=>{event.preventDefault();run(0);};
+  if (sim && params.run && meta.canSimulate && !expired()) run(0);
   if (!sim) {
     const panel=el("section","panel stack");
     const browse=cursor=>load("planList",cursor?{continue:cursor}:{},data=>{
       panel.replaceChildren(el("h2","","命名空间 · "+data.namespace),table(["名称","集群引用","动作","阶段","基线"],data.items.map(p=>[
-        button(p.name,()=>{input.value=p.name;run(0);}),p.clusterRef,p.actionType,state(p.phase),p.snapshotHash===meta.snapshotHash?"当前":"其他版本"
+        button(p.name,()=>{input.value=p.name;run(0,{...p,namespace:data.namespace});}),p.clusterRef,p.actionType,state(p.phase),p.snapshotHash===meta.snapshotHash?"当前":"其他版本"
       ])));
       if (data.continue) panel.append(button("下一页",()=>browse(data.continue)));
     });
@@ -460,6 +472,26 @@ function plan(result,data,name) {
         "批准":data.approval?.approvedAt?timestamp(data.approval.approvedAt):"未批准","基线 SHA-256":data.snapshot.hash})));
   }
   if (data.batchNodes?.length) result.append(facts({"维护节点":data.batchNodes.join(", "),"额外故障":data.secondaryNode||"无"}));
+  if (data.batchNodes?.length && data.clusterId===cluster && data.namespace===meta.namespace && data.uid &&
+      data.actionType==="EvaluateMaintenanceBatch" && (!data.binding?.planUID||data.binding.planUID===data.uid)) {
+    const review=el("div","stack");
+    const refresh=button("按当前快照重新排批",()=>{
+      review.replaceChildren();
+      load("overview",{},snapshot=>{
+        overview=snapshot;
+        if(!meta.canSimulate||expired()||meta.namespace!==data.namespace) {
+          review.append(badge("当前采集或策略不可用，请重新采集","bad"));return;
+        }
+        if(data.batchNodes.some(node=>node.includes(","))) {
+          review.append(badge("节点名称含逗号，请使用 CLI 逐项指定","caution"));return;
+        }
+        const atMost=Math.min(data.batchNodes.length,8);
+        const args={id:data.batchNodes.join(","),secondary:data.secondaryNode,maxBatch:atMost};
+        reviewSchedule(review,args,data);
+      });
+    });
+    result.append(el("section","panel stack",refresh,review));
+  }
   if (data.phase==="Simulated" && data.binding?.planUID && data.analysisArtifactHash) {
     const details=el("div","stack");
     const open=button("查看审批前检查",()=>{
@@ -486,9 +518,11 @@ function plan(result,data,name) {
     check.onclick=()=>{
       details.replaceChildren();
       load("rejoin",{name,uid:data.binding.planUID,hash:data.analysisArtifactHash},v=>{
-        const checks=v.checks||[];
+        const checks=Array.isArray(v.checks)?v.checks:[];
+        const observed=(!v.beforeObservedAt && !v.afterObservedAt) ||
+          Date.parse(v.beforeObservedAt)<Date.parse(v.afterObservedAt) && Date.parse(v.afterObservedAt)<Date.parse(v.validUntil);
         const failed=checks.filter(c=>!["Pass","NotApplicable"].includes(c.status));
-        const valid=v.planUID===data.binding.planUID && v.analysisHash===data.analysisArtifactHash &&
+        const valid=observed && v.planUID===data.binding.planUID && v.analysisHash===data.analysisArtifactHash &&
           (!data.snapshot || data.snapshot.hash===v.beforeHash) && (!data.binding.policyHash || data.binding.policyHash===v.policyHash) &&
           [v.beforeHash,v.afterHash,v.policyHash,v.analysisHash].every(x=>/^sha256:[a-f0-9]{64}$/.test(x)) &&
           v.beforeHash!==v.afterHash && Number.isFinite(Date.parse(v.validUntil)) && typeof v.rejoined==="boolean" &&
@@ -496,14 +530,15 @@ function plan(result,data,name) {
             ["Blocked","Unknown"].includes(c.status) || (!c.reasons?.length && (c.status==="Pass" ||
               c.status==="NotApplicable" && ["Recovery","AffectedChains"].includes(c.dimension)))) &&
           JSON.stringify(v.nodes)===JSON.stringify(data.batchNodes) && v.rejoined===(!failed.length && !v.reasons?.length) &&
-          (!v.rejoined || ["Snapshot","Topology","ManagementPath","MetadataPath","DataPath","ObservabilityPath","Traffic","AffectedChains","Recovery"].every(d=>checks.some(c=>c.dimension===d)));
+          (["Snapshot","Topology","ManagementPath","MetadataPath","DataPath","ObservabilityPath","Traffic","AffectedChains","Recovery"].every(d=>checks.some(c=>c.dimension===d)));
         if(!valid) {details.append(badge("复核响应与计划不一致","bad"));return;}
         const verdict=badge(v.rejoined?"满足":"未满足",v.rejoined?"good":"bad");
         verdict.id="rejoin-result";
         verdict.dataset.until=String(Date.parse(v.validUntil));
         const reasons=[...(v.reasons||[]),...failed.flatMap(c=>c.reasons?.length?c.reasons:[c.dimension])];
         details.append(el("div","row",el("h3","","当前恢复条件"),verdict),
-          facts({"核验节点":v.nodes.join(", "),"原快照":v.beforeHash,"新快照":v.afterHash,"有效期":timestamp(v.validUntil),"原因":reasons.join(" · ")||"—"}),
+          facts({"核验节点":v.nodes.join(", "),"原快照":v.beforeHash,"原观测时间":v.beforeObservedAt?timestamp(v.beforeObservedAt):"未记录",
+            "新快照":v.afterHash,"新观测时间":v.afterObservedAt?timestamp(v.afterObservedAt):"未记录","有效期":timestamp(v.validUntil),"原因":reasons.join(" · ")||"—"}),
           table(["检查项","结论","依据"],checks.map(c=>[c.dimension,state(c.status),c.reasons?.join(" · ")||"—"])));
         updateAge();
       });
@@ -526,6 +561,22 @@ function trends(params) {
     if (mode.value==="affected") next.affectedOnly="true";
     show("trends",next);
   };
+  const directory=el("div","stack");
+  const until=field("截止时间");
+  until.type="datetime-local";
+  function browse(cursor) {
+    const args={limit:10};
+    if(cursor)args.cursor=cursor;
+    else if(until.value)args.until=new Date(until.value).toISOString();
+    load("snapshots",args,page=>{
+      directory.replaceChildren(table(["采集完成时间","配置","采集结果","摘要","作为对照"],page.items.map(x=>[
+        timestamp(x.createdAt),x.configVersion,x.complete?"完整":"不完整",x.hash,
+        x.hash===meta.snapshotHash?"当前快照":button("选择",()=>{fields.before.value=x.hash;directory.replaceChildren();form.requestSubmit();})
+      ])));
+      if(page.next)directory.append(button("更早的快照",()=>browse(page.next)));
+    });
+  }
+  content.append(el("section","panel stack",el("div","toolbar",until,button("浏览保留快照",()=>browse())),directory));
   content.append(el("section","panel stack",el("p","","按当前策略重算。可填写更早的同集群快照进行比较。节点故障推演描述链表暴露范围，时间重叠不能验证故障原因。"),form));
   load("trends",params,data=>{
     const rows=data.frames.map(x=>[timestamp(x.observedAt),x.configVersion,number(x.atRiskChains),number(x.recoveryTasks),number(x.maxRecoverySeconds),
@@ -546,7 +597,7 @@ function trends(params) {
         content.append(el("section","panel stack",el("h2","","磁盘映射变动与缺项 · "+timestamp(x.observedAt)),
           table(["Target","原因","原节点 / 盘位 / 设备","现节点 / 盘位 / 设备"],x.deviceDifferences.map(d=>[d.targetId,d.reason,location(d.before),location(d.after)]))));
       }
-      const jobs=x.workloads.map(w=>[w.id,w.kind,w.mapping==="Trusted"?w.chainTableId+"@"+w.tableVersion:w.reason||"未知",
+      const jobs=x.workloads.map(w=>[jump(w.id,"trends",{...params,offset:0,workload:w.id}),w.kind,w.mapping==="Trusted"?jump(w.chainTableId+"@"+w.tableVersion,"chains",{table:w.chainTableId+"@"+w.tableVersion}):w.reason||"未知",
         timestamp(w.windowStart)+" – "+timestamp(w.windowEnd),number(w.observedP99Ms),slo[w.sloStatus]||"未知",overlap[w.coOccurrence],exposure[w.exposure],number(w.affectedChains)]);
       content.append(el("section","panel stack",el("h2","","作业影响 · "+timestamp(x.observedAt)),
         facts({"作业数":x.workloadStatus==="Unavailable"?"未采集":x.workloadCount,"映射未知":x.unknownMappings,"推演受影响":x.exposureStatus==="Projected"?x.affectedWorkloads:data.options.nodeId?"未知":"未推演","因果关系":"未知"}),
@@ -554,4 +605,85 @@ function trends(params) {
     }
     content.append(pager);
   });
+}
+
+function reviewSchedule(host,params,previous) {
+  host.replaceChildren();
+  const args={id:params.id,maxBatch:params.maxBatch};
+  if(params.secondary) args.secondary=params.secondary;
+  if(!args.id||args.id.split(",").length>8||args.id.length>512||!(/^[1-8]$/).test(args.maxBatch)){
+    host.append(badge("在线排批支持 1 至 8 个节点，ID 合计最多 512 字符。更大批次请使用 CLI。","caution"));return;
+  }
+  load("schedule",args,report=>{
+    const accepted=report.batches||[], rejected=report.blocked||[];
+    const summary=el("section","panel stack",el("h2","",previous?"原计划与当前排批":"排批结果"));
+    if(previous){
+      summary.append(table(["依据","原计划","本次评估"],[
+        ["快照",previous.snapshot?.hash,report.snapshotHash],["策略",previous.binding?.policyHash,report.policyHash],
+        ["维护节点",previous.batchNodes.join(", "),accepted.map(b=>b.nodes.join(", ")).join(" / ")||"无可行批次"],
+        ["状态",previous.phase,report.complete?"完整":"有阻断或未评估节点"],
+        ["审批",previous.approval?.approvedByHuman?"已批准":"未批准","需单独提交并审批"]
+      ]));
+    }
+    summary.append(facts({"可行批次":accepted.length,"阻断":rejected.length,"未评估节点":report.budgetExhaustedNodes?.join(", ")||"无",
+      "模拟次数":report.evaluations,"有效期":timestamp(report.validUntil),"排批摘要":report.scheduleHash}),
+      el("p","","按当前快照独立评估每批。进入下一批前需重新观测、推演和审批。"));
+    if(report.splits?.length)summary.append(table(["拆分前节点","原因"],report.splits.map(x=>[x.nodes.join(", "),x.reason])));
+    host.append(summary);
+    for(const [i,b] of [...accepted,...rejected].entries()) {
+      const ok=i<accepted.length;
+      const panel=el("section","panel stack",el("div","row",el("h3","",b.nodes.join(", ")),badge(ok?"模型可行":"模型阻断",ok?"good":"bad")),
+        facts({"受影响链":b.affectedChains,"链头或链尾风险":b.roleRisks,"同批共享链":b.sharedChains,"额外故障":b.secondary?.node||(args.secondary?"主场景阻断，未评估":"无")}),
+        table(["阶段","结果","依据"],[...b.stages,...(b.secondary?.checks||[])].map(c=>[c.name||"额外故障 · "+c.dimension,state(c.status),c.reasons?.join(" · ")||"—"])),
+        jump("查看受影响链","simulate",{action:"EvaluateMaintenanceBatch",id:b.nodes.join(","),secondary:args.secondary,run:true}));
+      if(b.secondary) panel.append(facts({"额外失效 Target":b.secondary.additionalTargets,"新增受影响链":b.secondary.additionalChains}),
+        table(["额外故障模型","读峰值 B/s","写峰值 B/s","利用率上界"],(b.secondary.peaks||[]).map(p=>[p.model,number(p.peakReadBps),number(p.peakWriteBps),number(p.peakUtilization)])));
+      if(b.roleAlternative) roleReview(panel,b.roleAlternative);
+      if(ok && report.canDraft) {
+        const draft=el("div","draft stack");
+        const generate=button("生成待审计划",()=>{
+          draft.replaceChildren();
+          load("schedule",{...args,batch:i+1,scheduleHash:report.scheduleHash},cr=>{
+            if(cr.kind!=="StorageMaintenancePlan"||cr.metadata?.namespace!==meta.namespace||!cr.metadata?.generateName||cr.metadata?.uid||cr.status||
+              cr.spec?.approval?.required!==true||cr.spec.approval.approved||cr.spec.snapshot?.hash!==report.snapshotHash||cr.spec.policyRef!==meta.policy||
+              JSON.stringify(cr.spec.action?.nodeIDs)!==JSON.stringify(b.nodes)||(cr.spec.action?.secondaryNodeID||"")!==(args.secondary||"")) {
+              $("error").textContent="草案与评估不一致，请重新排批。";return;
+            }
+            const text=JSON.stringify(cr,null,2);
+            draft.append(el("p","","草案尚未提交。由有权限的操作者创建新对象并按新 UID 复核，旧审批不沿用。"),
+              el("pre","",text),button("下载 JSON",()=>{
+                if(expired()||!meta.canSimulate)return;
+                const link=el("a","");link.href=URL.createObjectURL(new Blob([text],{type:"application/json"}));
+                link.download="maintenance-batch-"+(i+1)+".json";link.click();
+                setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+              }));
+            updateAge();
+          });
+        },"needs-fresh");
+        panel.append(generate,draft);
+      } else if(ok) panel.append(badge("未绑定已观测的策略，无法生成计划","caution"));
+      host.append(panel);
+    }
+    updateAge();
+  });
+}
+
+function roleReview(panel,alt) {
+  const path=ids=>ids?.join(" → ")||"未知";
+  const delta=(before,after)=>number(before)+" → "+number(after);
+  panel.append(el("h3","","角色候选比较"),
+    facts({"筛查":alt.status,"涉及链":alt.totalChains,"未评估链":alt.unevaluatedChains,"拒绝链":alt.rejectedChains,"不完整推演":alt.incompleteProjections}),
+    el("p","","仅比较现有成员的顺序。迁移成本、实测恢复时间和性能均未知。"),
+    table(["链 / 角色","当前顺序","候选一","候选二","限制"],(alt.groups||[]).flatMap(g=>g.conflicts.map(x=>[
+      jump(x.chainId+" / "+g.role,"chains",{id:x.chainId}),path(x.current),path(x.swap),path(x.alternate),x.reason||x.detail||"—"
+    ]))));
+  if(alt.nextOffset) panel.append(el("p","","仅展示前 12 条冲突，完整列表可用 CLI 分页查看。"));
+  for(const c of alt.candidates||[]){
+    panel.append(el("h3","",c.order+" · "+c.status+" · "+c.changedPositions+" 处位置变更"),
+      table(["模型","读峰值 B/s","写峰值 B/s","利用率上界"],(c.readChanges||[]).map(x=>[
+        x.model,delta(x.originalPeakReadBps,x.candidatePeakReadBps),delta(x.originalPeakWriteBps,x.candidatePeakWriteBps),delta(x.originalPeakUtilization,x.candidatePeakUtilization)
+      ])));
+    if(c.secondary)panel.append(facts({"额外故障":c.secondary.node,"压力推演":c.secondary.feasibleByModel?"通过":"阻断"}));
+    for(const item of [...(c.checks||[]),...(c.secondary?.checks||[])]) if(item.reasons?.length)panel.append(el("p","",item.dimension+" · "+item.reasons.join(" · ")));
+  }
 }

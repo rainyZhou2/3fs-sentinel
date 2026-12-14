@@ -84,7 +84,7 @@ func (h replicaHTTP) Start(ctx context.Context) error {
 }
 
 // CRD status omits false values. Only a completed analysis carries a decision.
-func planStatus(plan *v1alpha1.StorageMaintenancePlan) any {
+func planStatus(plan *v1alpha1.StorageMaintenancePlan, clusterID string) any {
 	status := plan.Status
 	var decision *bool
 	if status.AnalysisArtifactHash != "" || status.Phase == "Simulated" || status.Phase == "Approved" {
@@ -93,13 +93,16 @@ func planStatus(plan *v1alpha1.StorageMaintenancePlan) any {
 	return struct {
 		v1alpha1.StorageMaintenancePlanStatus
 		Name       string                     `json:"name"`
+		UID        string                     `json:"uid"`
+		Namespace  string                     `json:"namespace"`
+		ClusterID  string                     `json:"clusterId,omitempty"`
 		ClusterRef string                     `json:"clusterRef"`
 		ActionType string                     `json:"actionType"`
 		Snapshot   v1alpha1.SnapshotReference `json:"snapshot"`
 		BatchNodes []string                   `json:"batchNodes,omitempty"`
 		Secondary  string                     `json:"secondaryNode,omitempty"`
 		Decision   *bool                      `json:"feasibleByModel,omitempty"`
-	}{status, plan.Name, plan.Spec.ClusterRef, plan.Spec.Action.Type, plan.Spec.Snapshot, plan.Spec.Action.NodeIDs, plan.Spec.Action.SecondaryNodeID, decision}
+	}{status, plan.Name, string(plan.UID), plan.Namespace, clusterID, plan.Spec.ClusterRef, plan.Spec.Action.Type, plan.Spec.Snapshot, plan.Spec.Action.NodeIDs, plan.Spec.Action.SecondaryNodeID, decision}
 }
 
 func consoleAccess(enabled, export bool, cluster, viewer, summary string, token, approval []byte) (httpserver.Config, error) {
@@ -227,10 +230,18 @@ func registerAPI(ctx context.Context, m ctrl.Manager, store artifact.Store, reco
 	}
 	config.PlanSummary = func(ctx context.Context, name string) (any, error) {
 		var p v1alpha1.StorageMaintenancePlan
-		if err := m.GetClient().Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &p); err != nil {
+		if err := m.GetAPIReader().Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &p); err != nil {
 			return nil, err
 		}
-		return planStatus(&p), nil
+		var cl v1alpha1.StorageCluster
+		if err := m.GetAPIReader().Get(ctx, client.ObjectKey{Namespace: namespace, Name: p.Spec.ClusterRef}, &cl); client.IgnoreNotFound(err) != nil {
+			return nil, err
+		}
+		clusterID := cl.Spec.ClusterID
+		if cl.DeletionTimestamp != nil || p.Status.Binding.ClusterUID != "" && p.Status.Binding.ClusterUID != string(cl.UID) {
+			clusterID = ""
+		}
+		return planStatus(&p, clusterID), nil
 	}
 	server := &http.Server{Addr: address, Handler: httpserver.New(config).Handler(), TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13}}
 	return m.Add(replicaHTTP{server, cert, key, m.GetCache().WaitForCacheSync})

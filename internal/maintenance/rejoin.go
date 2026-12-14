@@ -13,21 +13,24 @@ import (
 )
 
 type Verification struct {
-	PlanUID      string                   `json:"planUID,omitempty"`
-	AnalysisHash string                   `json:"analysisHash,omitempty"`
-	ValidUntil   time.Time                `json:"validUntil,omitzero"`
-	Nodes        []string                 `json:"nodes"`
-	Before       string                   `json:"beforeHash"`
-	After        string                   `json:"afterHash"`
-	PolicyHash   string                   `json:"policyHash"`
-	Rejoined     bool                     `json:"rejoined"`
-	Reasons      []string                 `json:"reasons,omitempty"`
-	Checks       []model.FeasibilityCheck `json:"checks"`
+	BeforeObservedAt time.Time                `json:"beforeObservedAt,omitzero"`
+	AfterObservedAt  time.Time                `json:"afterObservedAt,omitzero"`
+	PlanUID          string                   `json:"planUID,omitempty"`
+	AnalysisHash     string                   `json:"analysisHash,omitempty"`
+	ValidUntil       time.Time                `json:"validUntil,omitzero"`
+	Nodes            []string                 `json:"nodes"`
+	Before           string                   `json:"beforeHash"`
+	After            string                   `json:"afterHash"`
+	PolicyHash       string                   `json:"policyHash"`
+	Rejoined         bool                     `json:"rejoined"`
+	Reasons          []string                 `json:"reasons,omitempty"`
+	Checks           []model.FeasibilityCheck `json:"checks"`
 }
 
 func Verify(ctx context.Context, before, after *graph.Graph, in model.SimulationInput, hash string, nodes []string, now time.Time) (Verification, error) {
 	report := Verification{Nodes: slices.Sorted(slices.Values(nodes)), Before: in.SnapshotHash, After: hash, PolicyHash: in.PolicyHash}
 	a, b := before.Snapshot(), after.Snapshot()
+	report.BeforeObservedAt, report.AfterObservedAt = a.ObservedAt, b.ObservedAt
 	if a.ClusterID != b.ClusterID || !planner.EvidenceAfter(b, a.CreatedAt) || hash == in.SnapshotHash {
 		return report, fmt.Errorf("expected a newer non-overlapping observation of the same cluster")
 	}

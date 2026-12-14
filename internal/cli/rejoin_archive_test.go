@@ -51,6 +51,7 @@ func TestVerifyRejoinArchive(t *testing.T) {
 	body := labJSON(t, v)
 	for _, bad := range []string{
 		strings.Replace(body, "Pass", "Blocked", 1),
+		strings.Replace(body, "{", `{"beforeObservedAt":"2026-01-01T00:00:00Z","afterObservedAt":"2025-01-01T00:00:00Z",`, 1),
 		strings.Replace(strings.Replace(body, "Pass", "Blocked", 1), `"rejoined":true`, `"rejoined":null`, 1),
 		strings.Replace(body, v.After, v.Before, 1),
 		strings.Replace(body, "{", `{"rejoined":false,`, 1),
@@ -97,7 +98,7 @@ func TestReplayArchivedObservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	v, err := maintenance.Verify(t.Context(), g, post, in, n.ContentHash, []string{"b"}, now)
-	if err != nil || !v.Rejoined {
+	if err != nil || !v.Rejoined || !v.BeforeObservedAt.Equal(s.ObservedAt) || !v.AfterObservedAt.Equal(post.Snapshot().ObservedAt) {
 		t.Fatal(err, v)
 	}
 	v.PlanUID = "recorded-uid"

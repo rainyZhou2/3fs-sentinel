@@ -2,22 +2,17 @@ package cli
 
 import (
 	"context"
-
 	"errors"
 	"fmt"
 	"io"
 	"net/url"
-	"slices"
 	"time"
 
-	"github.com/3fsrf/3fs-reliability-fabric/api/v1alpha1"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/maintenance"
 	"github.com/3fsrf/3fs-reliability-fabric/internal/model"
-	"github.com/3fsrf/3fs-reliability-fabric/internal/planner"
-	"github.com/3fsrf/3fs-reliability-fabric/internal/simulator"
+	"github.com/3fsrf/3fs-reliability-fabric/internal/planfile"
 	"github.com/3fsrf/3fs-reliability-fabric/pkg/artifact"
 	"github.com/spf13/cobra"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	strict "sigs.k8s.io/json"
 )
@@ -47,42 +42,13 @@ func batchCommand() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		in, err := maintenance.Baseline(s, m.ContentHash, p, time.Now())
-		if err != nil || schedule.SnapshotHash != in.SnapshotHash || schedule.PolicyHash != in.PolicyHash || schedule.SimulatorVersion != in.SimulatorVersion || len(validation.IsDNS1123Subdomain(p.Name)) > 0 || len(validation.IsDNS1123Subdomain(p.ClusterRef)) > 0 {
-			return exit(4, fmt.Errorf("stale or mismatched baseline or policy"))
-		}
-		b := schedule.Batches[index-1]
-		if b.MaintenanceAssessment == nil || len(b.Nodes) != len(b.Actions) {
-			return exit(4, fmt.Errorf("missing assessment or inconsistent actions"))
-		}
-		for i, a := range b.Actions {
-			if a.Validate() != nil || a.Type != model.EvaluateMaintenance || a.ResourceID != b.Nodes[i] {
-				return exit(4, fmt.Errorf("inconsistent batch actions"))
-			}
-		}
-		action := model.Action{Type: model.EvaluateMaintenanceBatch, NodeIDs: b.Nodes}
-		if b.Secondary != nil {
-			action.SecondaryNodeID = b.Secondary.Node
-		}
-		in.Actions = []model.Action{action}
 		ctx, cancel := context.WithTimeout(cmd.Context(), 2*time.Minute)
 		defer cancel()
-		a, err := (simulator.Simulator{}).Simulate(ctx, s, in)
-		if err != nil || !a.FeasibleByModel || a.Maintenance == nil || a.Maintenance.PrimaryHash != b.SimulationHash || !slices.Equal(a.Maintenance.Nodes, b.Nodes) || !time.Now().Before(planner.ValidUntil(s, p)) {
-			return exit(4, fmt.Errorf("batch is stale, blocked or differs from the scheduled simulation"))
+		draft, err := planfile.Draft(ctx, s, m.ContentHash, p, schedule, index, name, ns)
+		if err != nil {
+			return exit(4, err)
 		}
-		if b.Secondary != nil && (!b.Secondary.Feasible || a.Maintenance.Secondary == nil || b.Secondary.Hash != a.Maintenance.Secondary.Hash) {
-			return exit(4, fmt.Errorf("secondary forecast differs from schedule"))
-		}
-		plan := v1alpha1.StorageMaintenancePlan{
-			TypeMeta:   metav1.TypeMeta{Kind: "StorageMaintenancePlan", APIVersion: v1alpha1.GroupVersion.String()},
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
-			Spec: v1alpha1.MaintenancePlanSpec{ClusterRef: p.ClusterRef, PolicyRef: p.Name,
-				Action:   v1alpha1.PlanAction{Type: string(action.Type), NodeIDs: b.Nodes, SecondaryNodeID: action.SecondaryNodeID},
-				Snapshot: v1alpha1.SnapshotReference{Hash: m.ContentHash, ObservedAt: metav1.NewTime(s.ObservedAt.Truncate(time.Second)), ConfigVersion: s.ConfigVersion},
-				Approval: v1alpha1.ApprovalSpec{Required: true}},
-		}
-		return printJSON(cmd, map[string]any{"apiVersion": plan.APIVersion, "kind": plan.Kind, "metadata": plan.ObjectMeta, "spec": plan.Spec})
+		return printJSON(cmd, draft)
 	}}
 	f := cmd.Flags()
 	f.StringVar(&input, "input", "", "fresh snapshot")

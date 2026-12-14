@@ -108,3 +108,7 @@ sign-archives:
 
 verify-signature:
 	@python3 test/packaging/security.py verify dist/signed
+
+.PHONY: upgrade-matrix
+upgrade-matrix:
+	@PYTHONDONTWRITEBYTECODE=1 python3 test/upgrade/run.py

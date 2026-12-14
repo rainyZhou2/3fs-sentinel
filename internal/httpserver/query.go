@@ -36,7 +36,7 @@ func (s *Server) registerConsole(mux *http.ServeMux) {
 		})
 	}
 	for route, filters := range map[string][]string{
-		"overview": nil, "nodes": nil, "targets": {"state", "node", "id"}, "chains": {"target", "table", "id"}, "tables": nil,
+		"schedule": {"id", "secondary", "maxBatch", "batch", "scheduleHash"}, "snapshots": {"cursor", "until"}, "overview": nil, "nodes": nil, "targets": {"state", "node", "id"}, "chains": {"target", "table", "id"}, "tables": nil,
 		"risks": {"severity", "chain", "reason"}, "recoveries": nil, "trends": {"before", "node", "workload", "affectedOnly"}, "simulate": {"action", "id", "secondary"},
 	} {
 		mux.Handle("GET /api/v1/"+route, s.authorize(route, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -71,7 +71,7 @@ func parseSelection(raw, route string, filters []string) (selection, bool) {
 				return q, false
 			}
 		case "offset", "limit", "q":
-			if route == "overview" || route == "simulate" && k == "q" {
+			if route == "schedule" || route == "snapshots" && k != "limit" || route == "overview" || route == "simulate" && k == "q" {
 				return q, false
 			}
 			if k != "q" {
@@ -96,6 +96,13 @@ func parseSelection(raw, route string, filters []string) (selection, bool) {
 	}
 	if q.Has("state") && !model.ServingState(q.Get("state")).Valid() || q.Has("severity") && !slices.Contains([]string{"critical", "warning"}, q.Get("severity")) {
 		return q, false
+	}
+	if route == "snapshots" {
+		_, _, err := q.catalogueBoundary()
+		return q, err == nil
+	}
+	if route == "schedule" {
+		return q, q.validSchedule()
 	}
 	if route == "trends" {
 		if q.Has("q") || q.Has("before") && (!artifact.ValidHash(q.Get("before")) || q.Get("before") == q.Get("hash")) || q.Has("affectedOnly") && q.Get("affectedOnly") != "true" {
@@ -250,12 +257,22 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request, route string, fil
 		}
 		return
 	}
-	if ctx.Err() != nil || route == "simulate" && !v.canSimulate(latest) {
+	requiresFresh := route == "simulate" || route == "schedule"
+	if ctx.Err() != nil || requiresFresh && !v.canSimulate(latest) {
 		fail(409, "baseline_unavailable")
 		return
 	}
 	var data any
-	if route == "trends" {
+	if route == "schedule" {
+		data, err = v.schedule(ctx, s.config.Namespace, latest.ObservationPolicyHash != "")
+	} else if route == "snapshots" {
+		until, cursor, _ := q.catalogueBoundary()
+		data, err = s.config.Store.Snapshots(ctx, v.snapshot.ClusterID, until, cursor, q.limit)
+		if err != nil {
+			fail(503, "catalogue_unavailable")
+			return
+		}
+	} else if route == "trends" {
 		data, err = s.trends(ctx, &v, latest)
 	} else {
 		data, err = v.result(ctx, route)
@@ -269,10 +286,12 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request, route string, fil
 		return
 	}
 	snap := v.snapshot
-	if route == "simulate" || route == "trends" {
+	if requiresFresh || route == "trends" {
 		latest, err = s.config.LatestSnapshot(ctx, snap.ClusterID)
 		hash, hashErr := model.CanonicalHash(policyFor(latest, snap.ClusterID))
-		if err != nil || hashErr != nil || hash != v.policyHash || latest.ObservationPolicyHash != "" && latest.ObservationPolicyHash != hash || route == "simulate" && !v.canSimulate(latest) {
+		policyChanged := hashErr != nil || hash != v.policyHash || latest.ObservationPolicyHash != "" && latest.ObservationPolicyHash != hash
+		missingPolicy := route == "schedule" && q.Has("batch") && latest.ObservationPolicyHash == ""
+		if err != nil || policyChanged || missingPolicy || requiresFresh && !v.canSimulate(latest) {
 			fail(409, "baseline_changed")
 			return
 		}

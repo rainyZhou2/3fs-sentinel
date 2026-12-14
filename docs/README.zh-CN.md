@@ -137,6 +137,8 @@ bin/3fsrctl plan verify-rejoin --input "$SNAPSHOT" --after "$AFTER" --policy "$P
 
 访问 Controller HTTPS 地址的 `/console/`，可从节点、Target、复制链逐层排查风险，查看恢复任务、模拟维护并查询已有计划。[控制台与 v1 查询](../test/console/README.md)默认关闭。可用 `api.enableConsole` 单独开放，按集群发放摘要或详情令牌。**开启 `api.enableExport` 后，操作员令牌可下载命名空间内的快照和分析包。** 页面不执行 3FS 变更。
 
+升级前用[容量预检](capacity.md)估算保留空间，运行[离线兼容矩阵](../test/upgrade/README.md)检查版本。控制台可比较角色变化和拆分批次，下载重新校验的待审计划。提交与审批仍需独立的 Kubernetes 权限。
+
 ![使用合成数据的控制台概览](../test/console/overview.png)
 
 ## 部署

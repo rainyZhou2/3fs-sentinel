@@ -30,7 +30,7 @@ def main(argv=None):
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".fdb-build-") as directory:
         subprocess.run(
             [
-                "docker", "buildx", "build", "--network=none", "--platform=linux/" + args.arch,
+                "docker", "buildx", "build", "--network=none", "--provenance=false", "--platform=linux/" + args.arch,
                 "--build-arg", "CONTROLLER_IMAGE=" + args.controller,
                 "--build-arg", "CLIENT_IMAGE=" + args.client,
                 "--output=type=oci,dest=image.tar", "-",
